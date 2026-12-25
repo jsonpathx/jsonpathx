@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.3.0 - 2026-12-26
+
+### Breaking
+- **`eval: 'safe'` uses a restricted expression grammar.** Safe filter and script expressions are parsed and run by an interpreter; they are never compiled to JavaScript. The grammar has literals, the context names (`@`, `@parent`, `@property`, `@parentProperty`, `@root`, `@path`), sandbox names, member access to own data properties, the usual arithmetic, comparison and logical operators, `?:`, calls to sandbox functions and to `length`/`count`/`value`/`match`/`search`, and the string/array methods `includes`, `startsWith`, `endsWith`, `indexOf`, `toLowerCase`, `toUpperCase`, `trim`. Expressions outside it are refused with an error. See [Sandbox and Safe Evaluation](./core/SANDBOX.md#safe-evaluation-grammar) and the migration notes below. `eval: 'native'` is unchanged and remains unsandboxed: use it only for paths you write yourself.
+- **Mutation paths refuse prototype keys.** `set`, `update`, `deleteAtPath`, `insert`, `push`, `unshift`, `merge`, `increment`, `decrement` and `toggle` throw when a path names `__proto__`, `constructor` or `prototype`, or when a match lands on a key with one of these names.
+- **`match()` and `search()` accept I-Regexp only (RFC 9485).** A pattern outside I-Regexp makes the function return `false`, as RFC 9535 requires. `^` and `$` are ordinary characters, and `match()` tests the whole string also with alternation (`match(@, 'a|ab')` now matches `"ab"`). Patterns in which a quantified group contains a quantifier, such as `(a+)+`, are refused, and strings longer than 65,536 UTF-16 code units do not match. The same rules apply when the pattern comes from the document. See [Regular expressions in match() and search()](./rfc9535-compliance.md#regular-expressions-in-match-and-search).
+
+### Fixed
+- The copy that mutation functions make by default keeps a `__proto__` key as an ordinary property; before, the key was lost and the copy's prototype changed.
+- `createPath` creates own properties on plain objects and arrays and no longer steps into inherited members such as `toString`.
+- String literals work in safe expressions (`@.status == 'active'`); before, words inside string literals were rejected unless the sandbox had an entry with that name.
+- Script segments `[(...)]` and `filterMode: 'xpath'` filters follow the same rules as other filters: they need `eval`, and with `eval: 'safe'` they use the safe grammar.
+- RFC 9535 compliance: the six caret/dollar cases of the current compliance test suite pass. The vendored suite's two `match` anchor cases are updated to the current upstream text.
+
+### Migrating safe expressions
+These forms were accepted by `eval: 'safe'` in 0.2.0 and are refused in 0.3.0:
+- Methods other than the listed ones, called on document values, for example `@.isLow()`, `@.name.split(' ')` or `@.price.toFixed(2)`. Put the logic in a sandbox function and call it with the value: `isLow(@)`, `words(@.name)`.
+- Assignments, `=~`, `~`, `typeof`, `in`, `instanceof`, `new`, `delete`, `void`, arrow functions, template literals, regular expression literals, comments, the comma operator, array and object literals, optional chaining (`?.`), bitwise operators and `**`.
+- Bare `value`, `parent`, `property`, `parentProperty`, `root` and `path`: write `@`, `@parent`, `@property`, `@parentProperty`, `@root` and `@path`.
+- Reading inherited members (`@.toString` is now `undefined`), getters and function-valued properties (these throw), and the member names `constructor`, `__proto__` and `prototype` (refused).
+- Using a sandbox function as a value (`check(isLow)`), or a sandbox function that returns a function.
+- Implicit conversion of objects and arrays: `@.list == 1` and `@.obj + ''` no longer convert the array or object; objects compare by identity, `<`/`>` with an object are `false`, and arithmetic with an object is `NaN`.
+- Non-ASCII identifiers (`@.naïve`): use bracket notation, `@['naïve']`.
+- Expressions longer than 4,096 characters or nested deeper than 64 levels.
+
 ## 0.2.0 - 2026-11-17
 
 ### Breaking
