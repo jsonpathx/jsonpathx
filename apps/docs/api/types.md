@@ -513,17 +513,17 @@ const result = await JSONPath.query(
 
 ### EvalMode
 
-Eval mode for filter expressions.
+Eval mode for filter and script expressions.
 
 ```typescript
-type EvalMode = 'safe' | false | Sandbox;
+type EvalMode = false | 'native' | 'safe';
 ```
 
 **Values:**
 
-- `'safe'` - Use provided sandbox functions only
-- `false` - Disable function evaluation (default)
-- [Sandbox](#sandbox) object - Custom sandbox functions (alias for `sandbox` option)
+- `false` - No evaluation (default)
+- `'safe'` - Restricted expression grammar, interpreted; sandbox values and functions by name. See [Sandbox and Safe Evaluation](../core/SANDBOX.md#safe-evaluation-grammar)
+- `'native'` - Expressions run as JavaScript. Not sandboxed: trusted paths only
 
 **Example:**
 
@@ -531,15 +531,10 @@ type EvalMode = 'safe' | false | Sandbox;
 // Disable eval (default)
 await JSONPath.query('$.items[*]', data, { eval: false });
 
-// Safe mode with predefined functions
-await JSONPath.query('$.items[?(@.isValid())]', data, {
+// Safe mode with sandbox functions
+await JSONPath.query('$.items[?(isValid(@))]', data, {
   eval: 'safe',
   sandbox: { isValid: (x) => x !== null }
-});
-
-// Direct sandbox (equivalent to sandbox option)
-await JSONPath.query('$.items[?(@.check())]', data, {
-  eval: { check: (x) => x > 10 }
 });
 ```
 

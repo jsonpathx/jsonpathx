@@ -1,4 +1,5 @@
 import type { EvalContext } from "../evaluator/context.js";
+import { evaluateSafeExpression } from "./safe.js";
 
 export type EvalMode = false | "native" | "safe";
 
@@ -9,25 +10,6 @@ export type EvalPolicy = {
   ignoreEvalErrors?: boolean;
 };
 
-const allowedKeywords = new Set([
-  "true",
-  "false",
-  "null",
-  "undefined",
-  "NaN",
-  "Infinity"
-]);
-
-const builtins = new Set([
-  "value",
-  "parent",
-  "property",
-  "parentProperty",
-  "root",
-  "path"
-]);
-
-const forbiddenProperties = new Set(["constructor", "__proto__", "prototype"]);
 const evalCache = new Map<string, Function>();
 const normalizeCache = new Map<string, string>();
 
@@ -47,6 +29,12 @@ export function evaluateExpression(
   if (policy.eval !== "native" && policy.eval !== "safe") {
     throw new Error("Evaluation is disabled (eval: false)");
   }
+  if (policy.eval === "safe") {
+    // Interpreted with a restricted grammar; never compiled to JavaScript.
+    return evaluateSafeExpression(expression, context, root, policy.sandbox ?? {});
+  }
+  // eval: 'native' runs the expression as JavaScript. It is not sandboxed and must only
+  // be used with trusted paths.
   const cachedNormalized = normalizeCache.get(expression);
   const normalized = cachedNormalized ?? normalizeExpression(expression);
   if (!cachedNormalized) {
@@ -57,9 +45,6 @@ export function evaluateExpression(
   const cacheKey = `${policy.eval}|${normalized}|${sandboxKeys.join(",")}`;
   let fn = evalCache.get(cacheKey);
   if (!fn) {
-    if (policy.eval === "safe") {
-      enforceSandboxOnly(normalized, sandbox);
-    }
     const argNames = [
       "value",
       "parent",
@@ -107,30 +92,4 @@ function normalizeExpression(expression: string) {
     .replace(/@path/g, "path")
     .replace(/@(?=\.|\[)/g, "value")
     .replace(/@$/g, "value");
-}
-
-function enforceSandboxOnly(expression: string, sandbox: Record<string, unknown>) {
-  const identifierRegex = /[A-Za-z_$][A-Za-z0-9_$]*/g;
-  let match: RegExpExecArray | null;
-  while ((match = identifierRegex.exec(expression))) {
-    const ident = match[0];
-    if (allowedKeywords.has(ident)) {
-      continue;
-    }
-    if (builtins.has(ident)) {
-      continue;
-    }
-    if (Object.prototype.hasOwnProperty.call(sandbox, ident)) {
-      continue;
-    }
-    const prefix = expression.slice(0, match.index).trimEnd();
-    const prevChar = prefix[prefix.length - 1];
-    if (prevChar === ".") {
-      if (forbiddenProperties.has(ident)) {
-        throw new Error(`Unsafe identifier in safe eval: ${ident}`);
-      }
-      continue;
-    }
-    throw new Error(`Unsafe identifier in safe eval: ${ident}`);
-  }
 }

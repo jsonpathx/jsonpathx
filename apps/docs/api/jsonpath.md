@@ -399,7 +399,7 @@ interface QueryOptions {
   };
 
   // Eval mode for filter expressions
-  eval?: 'safe' | false | Sandbox;
+  eval?: false | 'native' | 'safe';
 
   // Ignore filter evaluation errors
   ignoreEvalErrors?: boolean;

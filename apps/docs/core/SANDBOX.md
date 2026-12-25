@@ -1,29 +1,16 @@
-# Sandbox/Eval Configuration for Custom Functions
+# Sandbox and Safe Evaluation
 
 ## Overview
 
-The sandbox feature allows you to define custom functions that can be used in JSONPath filter expressions. This provides a safe, controlled way to extend filter capabilities without arbitrary code execution.
+Filter expressions (`[?(...)]`) and script expressions (`[(...)]`) are evaluated only when the `eval` option allows it:
 
-## Security Model
+| `eval` | Behaviour |
+|--------|-----------|
+| `false` (default) | Filters and scripts that need evaluation throw `Evaluation is disabled`. RFC 9535 filters with `filterMode: 'rfc'` do not need evaluation. |
+| `'safe'` | Expressions are parsed with the restricted grammar below and run by an interpreter. Nothing is compiled to JavaScript. Use this mode when paths may come from users. |
+| `'native'` | Expressions run as JavaScript (`new Function`). **This mode is not sandboxed**: an expression can do anything JavaScript can. Use it only for paths you write yourself. |
 
-### Safe by Default
-
-- **No eval()**: Custom functions are never executed via `eval()` or `Function()` constructor
-- **Sandboxed execution**: Functions run with `null` context (no `this` binding)
-- **Name validation**: Function names must be valid JavaScript identifiers
-- **Reserved names blocked**: Cannot use names like `constructor`, `prototype`, `eval`, etc.
-- **Error isolation**: Function errors are caught and re-thrown with context
-
-### Validation Rules
-
-Function names must:
-- Start with a letter, underscore, or dollar sign
-- Contain only letters, numbers, underscores, or dollar signs
-- Not be JavaScript reserved words or security-sensitive names
-
-## Usage
-
-### Basic Example
+The `sandbox` option gives safe expressions access to your own values and functions:
 
 ```typescript
 import { JSONPath } from '@jsonpathx/jsonpathx';
@@ -36,89 +23,69 @@ const data = {
   ]
 };
 
-// Define custom functions
 const sandbox = {
+  limit: 10,
   isLow: (item: any) => item.x < 10,
-  isHigh: (item: any) => item.x > 20
+  inRange: (item: any, min: number, max: number) => item.x >= min && item.x <= max
 };
 
-// Use in query
-const results = await JSONPath.query(
-  '$.items[?(@.isLow())]',
-  data,
-  { sandbox }
-);
+JSONPath({ path: '$.items[?(isLow(@))]', json: data, eval: 'safe', sandbox });
+// [{ x: 5, name: 'item1' }]
 
-console.log(results); // [{ x: 5, name: 'item1' }]
+JSONPath({ path: '$.items[?(inRange(@, 10, 20) && @.name.startsWith("item"))]', json: data, eval: 'safe', sandbox });
+// [{ x: 15, name: 'item2' }]
+
+JSONPath({ path: '$.items[?(@.x > limit)].name', json: data, eval: 'safe', sandbox });
+// ['item2', 'item3']
 ```
 
-### With Arguments
+## Safe evaluation grammar
 
-```typescript
-const sandbox = {
-  inRange: (item: any, min: number, max: number) => {
-    return item.x >= min && item.x <= max;
-  }
-};
+In `eval: 'safe'` mode an expression may contain only the following. Anything else is refused with an error before any part of the expression runs.
 
-const results = await JSONPath.query(
-  '$.items[?(@.inRange(10, 20))]',
-  data,
-  { sandbox }
-);
+| Element | Accepted form |
+|---------|---------------|
+| Literals | numbers (`12`, `1.5`, `.5`, `1e3`), strings in `'...'` or `"..."` (escapes `\\ \' \" \n \r \t \b \f \v \0 \xHH \uHHHH \u{H...}`), `true`, `false`, `null`, `undefined`, `NaN`, `Infinity` |
+| Context names | `@` (current value), `@parent`, `@property`, `@parentProperty`, `@root`, `@path` |
+| Sandbox names | an ASCII identifier that is an own property of `sandbox` |
+| Member access | `.name` and `[expression]` |
+| Operators | unary `!` `-` `+`; `*` `/` `%` `+` `-`; `<` `<=` `>` `>=`; `==` `!=` `===` `!==`; `&&` `\|\|` `??`; `condition ? a : b`; parentheses |
+| Calls | sandbox functions `name(args)`, and the RFC 9535 functions `length()`, `count()`, `value()`, `match()`, `search()` |
+| Methods | on strings: `includes`, `startsWith`, `endsWith`, `indexOf`, `toLowerCase`, `toUpperCase`, `trim`; on arrays: `includes`, `indexOf` |
 
-console.log(results); // [{ x: 15, name: 'item2' }]
-```
+Rules:
 
-### Multiple Functions
+- **Members are own data properties.** `.name` and `[key]` read an own data property of an object or array, an index or `length` of a string, or `length` of an array. Inherited members (for example `@.toString`) read as `undefined`. Reading a getter, a function-valued property, or a member of `null`/`undefined` throws.
+- **`constructor`, `__proto__` and `prototype` are refused** as member names and as sandbox names, whether written directly or computed (`@[@.key]`).
+- **Functions are not data.** A sandbox function can only be called, not passed or read as a value. Sandbox functions are called without `this`, and a call that returns a function throws.
+- **No implicit conversion of objects.** Objects and arrays are compared by identity with `==`/`===`, compare as `false` with `<`, `<=`, `>`, `>=`, and give `NaN` in arithmetic. They are never converted to strings or numbers.
+- **RFC functions** follow RFC 9535 on a single value: `length(x)` is the number of characters (code points) of a string, the length of an array or the number of keys of an object, otherwise `undefined`; `count(x)` is `0` for `undefined` and `1` otherwise; `value(x)` is `x`; `match()` and `search()` use the I-Regexp rules in [RFC 9535 compliance](../rfc9535-compliance.md#regular-expressions-in-match-and-search).
+- **Limits.** An expression may be at most 4,096 characters long and nested at most 64 levels deep.
+- There are no loops, assignments, function definitions or global names, so the cost of an expression is bounded by its size and the size of the data.
 
-```typescript
-const sandbox = {
-  isLow: (item: any) => item.x < 10,
-  isHigh: (item: any) => item.x > 20,
-  inRange: (item: any, min: number, max: number) => {
-    return item.x >= min && item.x <= max;
-  },
-  matchesPattern: (item: any, pattern: string) => {
-    return new RegExp(pattern).test(item.name);
-  }
-};
+`filterMode: 'xpath'` filters and script segments `[(...)]` use the same grammar in safe mode, and need `eval` in every filter mode.
 
-// Use multiple functions
-const results = await JSONPath.query(
-  '$.items[?(@.inRange(0, 20) && @.matchesPattern("item[12]"))]',
-  data,
-  { sandbox }
-);
-```
+### Not part of the grammar
+
+Assignments (`=`, `+=`, `++`), `typeof`, `in`, `instanceof`, `new`, `delete`, `void`, arrow functions and `function`, template literals, regular expression literals and `=~`, comments, the comma operator, array and object literals, optional chaining (`?.`), bitwise operators (`~ & | ^ << >>`), `**`, global names such as `Math`, `JSON`, `Array` or `globalThis`, calls of any other method (for example `@.name.split(' ')`), and non-ASCII identifiers (use `@['naïve']`).
+
+Write a sandbox function for anything else, and call it with the values it needs: `isLow(@)` instead of `isLow(@)`.
 
 ## Options
 
 ### `sandbox`
 
-Map of function names to implementations.
+Values and functions that safe expressions can use by name.
 
 ```typescript
-interface Sandbox {
-  [functionName: string]: (...args: any[]) => any;
-}
+type Sandbox = Record<string, unknown>;
 ```
 
 ### `eval`
 
-Alternative way to specify eval mode:
-- `false`: Disable function evaluation (default)
-- `'safe'`: Enable safe mode with provided sandbox
-- `Sandbox`: Directly provide sandbox object
-
-```typescript
-// These are equivalent:
-await JSONPath.query(path, data, { sandbox: myFunctions });
-await JSONPath.query(path, data, { eval: myFunctions });
-
-// Disable explicitly:
-await JSONPath.query(path, data, { eval: false });
-```
+- `false`: no evaluation (default)
+- `'safe'`: restricted grammar, interpreted (see above)
+- `'native'`: JavaScript, not sandboxed; trusted paths only
 
 ### `ignoreEvalErrors`
 
@@ -138,16 +105,16 @@ const sandbox = {
 
 // Will throw on error
 await JSONPath.query(
-  '$.items[?(@.mayFail())]',
+  '$.items[?(mayFail(@))]',
   data,
-  { sandbox }
+  { eval: 'safe', sandbox }
 );
 
 // Will silently filter out items that cause errors
 await JSONPath.query(
-  '$.items[?(@.mayFail())]',
+  '$.items[?(mayFail(@))]',
   data,
-  { sandbox, ignoreEvalErrors: true }
+  { eval: 'safe', sandbox, ignoreEvalErrors: true }
 );
 ```
 
@@ -201,16 +168,16 @@ const sandbox = {
 
 // Default behavior: throw
 try {
-  await JSONPath.query('$.items[?(@.failing())]', data, { sandbox });
+  await JSONPath.query('$.items[?(failing(@))]', data, { eval: 'safe', sandbox });
 } catch (error) {
   console.error(error); // Function 'failing' failed: Something went wrong
 }
 
 // With ignoreEvalErrors: filter out
 const results = await JSONPath.query(
-  '$.items[?(@.failing())]',
+  '$.items[?(failing(@))]',
   data,
-  { sandbox, ignoreEvalErrors: true }
+  { eval: 'safe', sandbox, ignoreEvalErrors: true }
 );
 console.log(results); // []
 ```
@@ -225,7 +192,7 @@ const sandbox = {
   'invalid-name': () => true  // Hyphens not allowed
 };
 
-await JSONPath.query(path, data, { sandbox });
+await JSONPath.query(path, data, { eval: 'safe', sandbox });
 // Throws: Invalid function name 'invalid-name'
 
 // Reserved name
@@ -233,7 +200,7 @@ const sandbox = {
   constructor: () => true
 };
 
-await JSONPath.query(path, data, { sandbox });
+await JSONPath.query(path, data, { eval: 'safe', sandbox });
 // Throws: Function name 'constructor' is reserved
 
 // Non-function value
@@ -241,7 +208,7 @@ const sandbox = {
   notAFunction: 'string'
 };
 
-await JSONPath.query(path, data, { sandbox });
+await JSONPath.query(path, data, { eval: 'safe', sandbox });
 // Throws: Sandbox entry 'notAFunction' must be a function
 ```
 
@@ -309,35 +276,8 @@ const sandbox = {
 
 ## Limitations
 
-### Current Implementation Status
-
-⚠️ **Important**: The current implementation includes:
-- ✅ TypeScript-side validation and sandbox creation
-- ✅ Safe function wrapping and error handling
-- ✅ Function name validation and security checks
-- ✅ Options parsing and resolution
-- ⚠️ engine integration is prepared but not fully functional
-
-### What Works
-
-- All sandbox validation and safety checks
-- Function wrapping and error handling
-- Options handling (sandbox, eval, ignoreEvalErrors)
-- Integration with the query API
-
-### What's Pending
-
-Full function execution requires:
-1. engine parser recognizing function call syntax in filters
-2. engine evaluator collecting function calls during evaluation
-3. Two-pass evaluation: collect calls, execute in JS, re-evaluate with results
-
-### Workarounds
-
-Until full implementation:
-1. Use standard JSONPath filters where possible
-2. Filter results in JavaScript after query execution
-3. Contribute to the engine integration (see CONTRIBUTING.md)
+- Safe expressions accept only the [grammar above](#safe-evaluation-grammar). Logic beyond it belongs in a sandbox function.
+- Sandbox functions are your code and run with full privileges: they receive document values as arguments and must not trust them.
 
 ## Performance Considerations
 
@@ -405,9 +345,9 @@ interface Result {
 }
 
 const results = await JSONPath.query<Result>(
-  '$.items[?(@.isValid())]',
+  '$.items[?(isValid(@))]',
   data,
-  { sandbox }
+  { eval: 'safe', sandbox }
 );
 
 // results is Result[]
@@ -437,9 +377,9 @@ const sandbox = {
 
 // Find affordable electronics and books under $100
 const results = await JSONPath.query(
-  '$.items[?(@.isAffordable(100) && @.inCategories("electronics", "books"))]',
+  '$.items[?(isAffordable(@, 100) && inCategories(@, "electronics", "books"))]',
   products,
-  { sandbox }
+  { eval: 'safe', sandbox }
 );
 ```
 
@@ -465,20 +405,24 @@ const sandbox = {
 
 // Find active admins
 const admins = await JSONPath.query(
-  '$.members[?(@.isActiveAdmin())]',
+  '$.members[?(isActiveAdmin(@))]',
   users,
-  { sandbox }
+  { eval: 'safe', sandbox }
 );
 
 // Find active users aged 25-35
 const activeUsers = await JSONPath.query(
-  '$.members[?(@.ageInRange(25, 35) && @.status == "active")]',
+  '$.members[?(ageInRange(@, 25, 35) && @.status == "active")]',
   users,
-  { sandbox }
+  { eval: 'safe', sandbox }
 );
 ```
 
 ## Security Considerations
+
+### Use `eval: 'safe'` for paths you did not write
+
+`eval: 'native'` compiles the expression to JavaScript and is not sandboxed. A path that comes from a user, a request, a file or a database must be run with `eval: 'safe'` (or with `filterMode: 'rfc'` and `eval` left off).
 
 ### Don't Trust User Input
 
