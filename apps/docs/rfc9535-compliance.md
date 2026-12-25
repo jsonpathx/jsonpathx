@@ -284,11 +284,20 @@ await JSONPath.query('$.items[?(!@.removed)]', data);
 
 | Function | RFC | Status | Example |
 |----------|-----|--------|---------|
-| `length()` | 2.5.1 | ✅ | `@.items.length()` |
-| `count()` | 2.5.2 | ✅ | `@.tags.count()` |
-| `match()` | 2.5.3 | ✅ | `@.email.match("[a-z]+")` |
-| `search()` | 2.5.4 | ✅ | `@.text.search("pattern")` |
-| `value()` | 2.5.5 | ✅ | `@.value()` |
+| `length()` | 2.5.1 | ✅ | `length(@.items) > 2` |
+| `count()` | 2.5.2 | ✅ | `count(@.tags[*]) > 1` |
+| `match()` | 2.5.3 | ✅ | `match(@.email, "[a-z]+@example\\.com")` |
+| `search()` | 2.5.4 | ✅ | `search(@.text, "pattern")` |
+| `value()` | 2.5.5 | ✅ | `value(@..price) < 10` |
+
+### Regular expressions in match() and search()
+
+`match()` and `search()` take I-Regexp patterns ([RFC 9485](https://www.rfc-editor.org/rfc/rfc9485)), in `filterMode: 'rfc'` and in `eval: 'safe'` expressions alike, whether the pattern is written in the path or read from the document:
+
+- A pattern that is not valid I-Regexp makes the function return `false`, as RFC 9535 requires. Not part of I-Regexp: lookahead and lookbehind, backreferences, non-capturing and named groups (`(?:...)`, `(?<n>...)`), lazy quantifiers (`*?`), shorthand classes such as `\d`, `\w`, `\s` and `\b`, `\x`/`\u` escapes, and long category names (`\p{Letter}`; use `\p{L}`).
+- `^` and `$` are ordinary characters. `match()` always tests the whole string and `search()` any substring, so neither needs anchors. `.` matches any character except `\n` and `\r`.
+- A quantified group may not contain a quantifier: `(a+)+`, `(ab*)*` and `(a{2})+` are refused (the function returns `false`). `(ab)+` and `a+b*` are fine.
+- The tested string may be at most 65,536 UTF-16 code units long; for a longer string the function returns `false`.
 
 **Test Coverage**: ✅ `tests/rfc9535/standard-functions.test.ts`
 
