@@ -1,6 +1,8 @@
 import { query } from "../evaluator/index.js";
 import type { QueryOptions } from "../evaluator/index.js";
 import type { ResultPayload } from "../results/payload.js";
+import { parsePath } from "../parser/index.js";
+import type { PathNode, SelectorNode } from "../ast/index.js";
 
 export type MutationOptions = QueryOptions & {
   immutable?: boolean;
@@ -29,10 +31,69 @@ function deepClone<T>(value: T): T {
   const cloned: Record<string, unknown> = {};
   for (const key in value) {
     if (Object.prototype.hasOwnProperty.call(value, key)) {
-      cloned[key] = deepClone((value as Record<string, unknown>)[key]);
+      // defineProperty keeps a "__proto__" key as data instead of replacing the prototype.
+      defineOwn(cloned, key, deepClone((value as Record<string, unknown>)[key]));
     }
   }
   return cloned as T;
+}
+
+const prototypeKeys = new Set(["__proto__", "constructor", "prototype"]);
+
+/** Throws when a mutation path segment could reach an object's prototype. */
+function assertSafeSegment(segment: string | number): void {
+  if (typeof segment === "string" && prototypeKeys.has(segment)) {
+    throw new Error(`Mutation refused: path segment "${segment}" is a prototype key`);
+  }
+}
+
+function assertSafeSelector(selector: SelectorNode | undefined): void {
+  if (!selector) {
+    return;
+  }
+  if (selector.type === "IdentifierSelector") {
+    assertSafeSegment(selector.name);
+  } else if (selector.type === "UnionSelector") {
+    for (const item of selector.items) {
+      assertSafeSelector(item);
+    }
+  }
+}
+
+/** Refuses a mutation path that names a prototype key in any of its selectors. */
+function assertSafePath(path: string): void {
+  let ast: PathNode;
+  try {
+    ast = parsePath(path);
+  } catch {
+    // Invalid paths are reported by the query itself.
+    return;
+  }
+  const paths = ast.type === "UnionPath" ? ast.paths : [ast];
+  for (const entry of paths) {
+    for (const segment of entry.segments) {
+      if (segment.type === "Child" || segment.type === "Recursive") {
+        assertSafeSelector(segment.selector);
+      }
+    }
+  }
+}
+
+function defineOwn(target: any, key: string | number, value: unknown): void {
+  Object.defineProperty(target, key, { value, writable: true, enumerable: true, configurable: true });
+}
+
+function hasOwnKey(target: any, key: string | number): boolean {
+  return Object.prototype.hasOwnProperty.call(target, key);
+}
+
+/** Writes an own property; never goes through an inherited setter. */
+function writeOwn(target: any, key: string | number, value: unknown): void {
+  if (Array.isArray(target) || hasOwnKey(target, key)) {
+    target[key] = value;
+    return;
+  }
+  defineOwn(target, key, value);
 }
 
 function parseJSONPath(path: string): Array<string | number> {
@@ -72,23 +133,32 @@ function navigateToPath(
   segments: Array<string | number>,
   createPath: boolean
 ): { parent: any; key: string | number } | null {
+  for (const segment of segments) {
+    assertSafeSegment(segment);
+  }
+
   let current = data;
 
   for (let i = 0; i < segments.length - 1; i += 1) {
     const segment = segments[i];
-    if (segment === undefined) {
+    if (segment === undefined || current === null || typeof current !== "object") {
       return null;
     }
-    if (current[segment] === undefined || current[segment] === null) {
+    const existing = hasOwnKey(current, segment) ? current[segment] : undefined;
+    if (existing === undefined || existing === null) {
       if (createPath) {
         const nextSegment = segments[i + 1];
         const isNextArray = typeof nextSegment === "number";
-        current[segment] = isNextArray ? [] : {};
+        writeOwn(current, segment, isNextArray ? [] : {});
       } else {
         return null;
       }
     }
     current = current[segment];
+  }
+
+  if (current === null || typeof current !== "object") {
+    return null;
   }
 
   const lastKey = segments[segments.length - 1];
@@ -113,6 +183,7 @@ export async function set(
   value: unknown,
   options: MutationOptions = {}
 ): Promise<MutationResult> {
+  assertSafePath(path);
   const immutable = options.immutable !== false;
   const workingData = immutable ? deepClone(data) : data;
 
@@ -123,7 +194,7 @@ export async function set(
     const segments = parseJSONPath(path);
     const location = navigateToPath(workingData as any, segments, true);
     if (location) {
-      location.parent[location.key] = value;
+      writeOwn(location.parent, location.key, value);
       modifiedPaths.push(path);
     }
   } else {
@@ -133,7 +204,7 @@ export async function set(
       if (!location) {
         continue;
       }
-      location.parent[location.key] = value;
+      writeOwn(location.parent, location.key, value);
       modifiedPaths.push(entry.path);
     }
   }
@@ -147,6 +218,7 @@ export async function update(
   updater: (value: unknown) => unknown,
   options: MutationOptions = {}
 ): Promise<MutationResult> {
+  assertSafePath(path);
   const entries = await resolveEntries(data, path, options);
   const values = entries.map((entry) => entry.value);
   const updated = await set(data, path, undefined, options);
@@ -161,7 +233,7 @@ export async function update(
       continue;
     }
     const nextValue = updater(values[i]);
-    location.parent[location.key] = nextValue;
+    writeOwn(location.parent, location.key, nextValue);
     modifiedPaths.push(entry.path);
   }
 
@@ -173,6 +245,7 @@ export async function deleteAtPath(
   path: string,
   options: MutationOptions = {}
 ): Promise<MutationResult> {
+  assertSafePath(path);
   const entries = await resolveEntries(data, path, options);
   const immutable = options.immutable !== false;
   const workingData = immutable ? deepClone(data) : data;
@@ -219,6 +292,7 @@ export async function insert(
   value: unknown,
   options: MutationOptions & { position?: "start" | "end" } = {}
 ): Promise<MutationResult> {
+  assertSafePath(path);
   const entries = await resolveEntries(data, path, options);
   const immutable = options.immutable !== false;
   const workingData = immutable ? deepClone(data) : data;
@@ -230,7 +304,7 @@ export async function insert(
     if (!location) {
       continue;
     }
-    const target = location.parent[location.key];
+    const target = hasOwnKey(location.parent, location.key) ? location.parent[location.key] : undefined;
     if (!Array.isArray(target)) {
       continue;
     }

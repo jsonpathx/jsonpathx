@@ -149,6 +149,10 @@ console.log(result.modified); // 0
 
 ---
 
+### Prototype keys
+
+Mutation paths may not name `__proto__`, `constructor` or `prototype`. `set`, `update`, `deleteAtPath`, `insert` and the functions built on them (`push`, `unshift`, `merge`, `increment`, `decrement`, `toggle`) throw `Mutation refused: path segment "…" is a prototype key` when the path names one of these keys, or when a match (for example through a wildcard) lands on a document key with one of these names. `createPath` creates own properties on plain objects and arrays and does not step into inherited members.
+
 ## Basic Mutations
 
 ### Set Values
