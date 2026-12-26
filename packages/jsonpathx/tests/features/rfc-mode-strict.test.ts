@@ -121,6 +121,12 @@ test("filterMode 'rfc': the quoted filter text is capped", () => {
   );
 });
 
+test("filterMode 'rfc': an invalid inner filter is refused with its outer filter, also when no node reaches it", () => {
+  for (const query of ["$[?@.a[?length(@.*) == 1]]", "$[?@[?@[?'a']]]"]) {
+    assertRefused(query, () => JSONPath({ path: query, json: [1, 2], filterMode: "rfc" }));
+  }
+});
+
 test("filterMode 'rfc': a filter that is never reached does not throw", () => {
   assert.deepStrictEqual(JSONPath({ path: "$.missing[?@path]", json, filterMode: "rfc" }), []);
 });
