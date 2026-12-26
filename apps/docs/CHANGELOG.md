@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.2 - 2026-12-26
+
+### Fixed
+- **Mutations change exactly the nodes the query selects.** `set`, `update`, `deleteAtPath`, `insert`, `push`, `unshift`, `merge`, `increment`, `decrement` and `toggle` now follow the key arrays the evaluator walked instead of re-reading the normalized path string. Before, a key holding `'`, `\`, an escaped character such as a newline, or an empty name cut the path short, so the parent value was overwritten or deleted, or a new key was added next to the real one. `paths` in the result still lists normalized paths. Mutations also no longer read results from the query cache.
+- **Nested selections.** When one selected node lies inside another (for example with `$..*`), the inner node is changed first. `unshift` and `insert` no longer write into the neighbour of a selected node inside a selected array. `set` no longer writes into the value passed to it, and lists every selected node in `paths`. An `update` callback receives a node with its selected descendants already updated. In the default immutable mode, `update`, `increment`, `decrement`, `toggle` and `merge` no longer write into the caller's input: `increment({a: {b: 1}}, "$..*", 10)` changed the input to `{a: {b: 11}}`.
+- **`deleteAtPath` removes the selected array elements.** Several elements of one array are removed from the highest index down, and a node selected twice is removed once. Before, each removal shifted the elements still to come: `$.a[0,1]` on `[1, 2, 3, 4]` left `[2, 4]` instead of `[3, 4]`.
+- **`createPath` only builds singular paths.** When the query matches nothing, `set` and `update` with `createPath: true` create the node only for a path made of member names and non-negative indexes. Before, a path such as `$.a[*]` or `$.a[-1]` created or overwrote `$.a`.
+- **Path utilities escape member names.** `toPathString`, `fromPointer`, `buildPath` (`PathUtils.build`) and `stringifyPath` (`PathUtils.stringify`) escape names with the rules of normalized paths, so a quote in a key can no longer change the path (`fromPointer("/x']..*['y")` gave `$['x']..*['y']`). `fromPointer` and `fromPointerArray` turn a token into an index only when it is in array index form (`0`, `7`, `42`): `/01`, `/` and `/-1` now stay the member names `'01'`, `''` and `'-1'`. `toPathArray` reads quoted names as strings (`$['1abc']` gave `1`), `toPointer` keeps a `$` or `..` key after the root, and `toPathString` writes a name after `..` as `$..name` (it gave `$...name`).
+
 ## 0.3.1 - 2026-12-26
 
 0.3.0 was never published: its tag was reserved by an earlier release attempt, so these changes ship as 0.3.1.

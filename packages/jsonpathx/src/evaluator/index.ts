@@ -92,6 +92,18 @@ export function querySync<T = unknown>(
   return JSONPath({ ...options, path, json: data }) as T[];
 }
 
+/**
+ * Internal: evaluates a path and returns the matched contexts with their key arrays
+ * (the structured form of the normalized path). Used by the mutation functions so
+ * they never have to re-parse a path string. Bypasses the result cache.
+ */
+export function evaluateContexts(path: string, data: unknown, options: QueryOptions = {}): EvalContext[] {
+  assertLiteralRegexPatterns(path, options);
+  // A result type other than "value" makes the evaluator track key arrays.
+  const evalOptions: QueryOptions = { ...options, resultType: "all" };
+  return withRegexMemo(() => getCompiled(path)(data, evalOptions));
+}
+
 function getCompiled(path: string): CompiledPath {
   const existing = compiledCache.get(path);
   if (existing) {

@@ -83,8 +83,21 @@ console.log(path);  // '$.store.books[0].title'
 PathUtils.fromPointer('');  // '$'
 
 // Escaped characters
-PathUtils.fromPointer('/items/special~1char');  // '$.items["special/char"]'
+PathUtils.fromPointer('/items/special~1char');  // "$.items['special/char']"
+
+// Quotes and backslashes in a token are escaped, so a token is always one member name
+PathUtils.fromPointer("/it's");  // "$['it\\'s']"
+
+// Only tokens in array index form become index selectors
+PathUtils.fromPointer('/items/0');   // '$.items[0]'
+PathUtils.fromPointer('/items/01');  // "$.items['01']"
+PathUtils.fromPointer('/items/');    // "$.items['']"
 ```
+
+A token in array index form (`0`, or digits without a leading zero) becomes an index
+selector, because no document is given to tell an array index from an object member
+named `"0"`. To address such a member, query with a path that names it, for example
+`$.items['0']`.
 
 ### `fromPointerArray()`
 
@@ -167,11 +180,15 @@ console.log(path1);  // '$.store.books[0].title'
 
 // With special characters
 const path2 = PathUtils.build(['users', 'first name', 'email']);
-console.log(path2);  // '$["users"]["first name"]["email"]'
+console.log(path2);  // "$.users['first name'].email"
 
 // With wildcards
 const path3 = PathUtils.build(['items', '*', 'price']);
 console.log(path3);  // '$.items[*].price'
+
+// Quotes and backslashes in names are escaped
+const path4 = PathUtils.build(['it\'s']);
+console.log(path4);  // "$['it\\'s']"
 ```
 
 ### `append()`
