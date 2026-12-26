@@ -258,3 +258,42 @@ test("maxWork: the refusal comes before evaluation and costs no work", () => {
     }
   }
 });
+
+// RFC 9535 selector lists that hold a filter, inside a filter's query: the path parser
+// reads them as one path per selector, as at the top level.
+const listDoc = { a: [{ x: 1, b: [{ c: 1, x: 1 }, { y: 2 }] }, { x: 2, b: [{ c: 2 }] }] };
+
+test("selector lists with filters inside a filter's query stay standard", () => {
+  const cases: Array<[string, unknown[]]> = [
+    ["$.a[?@.b[?@.x,?@.y]].x", [1]],
+    ["$.a[?count(@.b[?@.x,?@.y])==2].x", [1]],
+    ["$.a[?@.b[0,?@.y]].x", [1, 2]],
+    ["$.a[?@.b[?@.c, 1]].x", [1, 2]],
+    ["$.a[?count(@.b[?@.y, ?@.c])==1].x", [2]],
+    ["$.a[?@.b[?@.q, ?@.r]].x", []]
+  ];
+  for (const [query, expected] of cases) {
+    assert.deepStrictEqual(JSONPath({ path: query, json: listDoc, filterMode: "rfc" }), expected, `rfc ${query}`);
+    assert.deepStrictEqual(JSONPath({ path: query, json: listDoc }), expected, `default ${query}`);
+  }
+});
+
+test("a non-RFC member of such a list is still refused", () => {
+  for (const query of [
+    "$.a[?@.b[?@.x,?@path]]",
+    "$.a[?@.b[?@.x,?@.y^]]",
+    "$.a[?@.b[?@.x,`y]]",
+    "$.a[?count(@.b[0,?@root])==1]",
+    "$.a[?@.b[?@.x,?@.c[?@parent]]]"
+  ]) {
+    assertRefused(query, () => JSONPath({ path: query, json: listDoc, filterMode: "rfc" }));
+    assert.throws(() => JSONPath({ path: query, json: listDoc }), /Evaluation is disabled/, query);
+  }
+});
+
+test("the refusal of a filter that parses gives no position", () => {
+  assert.throws(
+    () => JSONPath({ path: "$.a[?@path]", json: listDoc, filterMode: "rfc" }),
+    (error: unknown) => error instanceof Error && !/\(at \d+\)/.test(error.message)
+  );
+});

@@ -156,6 +156,19 @@ function expandGrouping(path: string): string {
   return path;
 }
 
+/**
+ * True when normalizePath splits `path` into several paths only by expanding bracketed
+ * selector lists that hold a filter (`[?@.a, ?@.b]`, `[0, ?@.a]`), the RFC 9535 selector
+ * lists, and not by the jsonpath-plus forms: grouping (`.(a,b)`, `..(a,b)`) or `|`.
+ */
+export function splitsOnlyAtSelectorLists(path: string): boolean {
+  try {
+    return expandGrouping(path) === path && splitTopLevel(path, "|").length === 1;
+  } catch {
+    return false;
+  }
+}
+
 export function normalizePath(path: string): string[] {
   const expanded = expandGrouping(path);
   const filterExpanded = expandFilterUnion(expanded);

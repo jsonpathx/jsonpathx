@@ -1,5 +1,6 @@
-import type { FilterNode, PathNode, RecursiveNode, ScriptNode, SegmentNode, SelectorNode, TypeSelectorNode } from "../ast/index.js";
+import type { FilterNode, PathNode, PathRootNode, RecursiveNode, ScriptNode, SegmentNode, SelectorNode, TypeSelectorNode } from "../ast/index.js";
 import { parsePath } from "../parser/index.js";
+import { splitsOnlyAtSelectorLists } from "../parser/normalize.js";
 import { ParseError } from "../parser/errors.js";
 import type { EvalContext } from "../evaluator/context.js";
 import {
@@ -864,7 +865,8 @@ export function notStandardFilterError(segment: FilterNode): ParseError {
     }
     throw error;
   }
-  return new ParseError(message, 0);
+  // The filter as a whole is refused; there is no position to give.
+  return new ParseError(message, 0, false);
 }
 
 function isStandardExpression(expr: FilterExpression): boolean {
@@ -887,9 +889,16 @@ function isStandardQuery(source: string, ast: PathNode): boolean {
   if (next !== undefined && next !== "." && next !== "[") {
     return false;
   }
-  if (ast.type !== "Path") {
-    return false;
+  if (ast.type === "UnionPath") {
+    // The path parser reads a selector list that holds a filter (`@.b[?@.x, ?@.y]`) as
+    // one path per selector, as it does at the top level; such a list is standard when
+    // each of those paths is. Unions from grouping or `|` are jsonpath-plus forms.
+    return splitsOnlyAtSelectorLists(source) && ast.paths.every((path) => isStandardSegments(path));
   }
+  return isStandardSegments(ast);
+}
+
+function isStandardSegments(ast: PathRootNode): boolean {
   for (const segment of ast.segments) {
     switch (segment.type) {
       case "Root":
