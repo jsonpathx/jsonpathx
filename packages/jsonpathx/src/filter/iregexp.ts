@@ -6,68 +6,125 @@
  * active states, so the time to test a string is proportional to the string length
  * times the number of states. The JavaScript regular expression engine is not used.
  *
- * Limits: a pattern may compile to at most MAX_IREGEXP_STATES states (counted
- * repetitions such as `a{50}` are expanded), and the tested string may be at most
- * MAX_IREGEXP_INPUT UTF-16 code units long. A refused pattern or an over-long string
+ * Limits: a pattern may be at most MAX_IREGEXP_PATTERN_LENGTH code points long, nest
+ * groups at most MAX_IREGEXP_NESTING deep and compile to at most MAX_IREGEXP_STATES
+ * states (counted repetitions such as `a{50}` are expanded), and the tested string may
+ * be at most MAX_IREGEXP_INPUT UTF-16 code units long. A refused pattern or an over-long string
  * makes the function return false.
  */
 
 export const MAX_IREGEXP_INPUT = 65536;
 export const MAX_IREGEXP_STATES = 1000;
+export const MAX_IREGEXP_PATTERN_LENGTH = 4096; // code points
+export const MAX_IREGEXP_NESTING = 64; // group depth
 
 const MAX_CACHE_ENTRIES = 1000;
+const MAX_CACHE_PATTERN_UNITS = 1 << 20; // total UTF-16 code units of cached patterns
+const MAX_MEMO_UNITS = 1 << 20; // total UTF-16 code units of memoized strings
 
 class IRegexpError extends Error {}
 
 // ---------------------------------------------------------------------------
 // Character predicates
 
-type Category = { test: RegExp; negated: boolean };
+// A category set is a bit mask over the 30 two-letter Unicode general categories;
+// every code point belongs to exactly one of them. \p{L} is the mask of Lu|Ll|Lt|Lm|Lo,
+// \P{L} its complement, and a class's categories are folded into one mask.
+const generalCategories = [
+  "Lu", "Ll", "Lt", "Lm", "Lo", "Mn", "Mc", "Me", "Nd", "Nl", "No", "Pc", "Pd", "Ps", "Pe",
+  "Pi", "Pf", "Po", "Sm", "Sc", "Sk", "So", "Zs", "Zl", "Zp", "Cc", "Cf", "Cs", "Co", "Cn"
+];
+const ALL_CATEGORIES = 2 ** generalCategories.length - 1;
+const categoryPattern = /^(?:L[lmotu]?|M[cen]?|N[dlo]?|P[c-fios]?|Z[lps]?|S[ckmo]?|C[cfno]?)$/;
+const categoryExpression = new RegExp(`^(?:${generalCategories.map((name) => `(\\p{${name}})`).join("|")})$`, "u");
+
+function categoryMask(name: string): number {
+  let mask = 0;
+  generalCategories.forEach((category, index) => {
+    if (category === name || (name.length === 1 && category[0] === name)) {
+      mask += 2 ** index;
+    }
+  });
+  return mask;
+}
+
+const categoryCache = new Map<number, number>();
+const MAX_CATEGORY_CACHE = 65536;
+
+/** The bit of the code point's general category (one of 30). */
+function categoryBit(codePoint: number): number {
+  let bit = categoryCache.get(codePoint);
+  if (bit === undefined) {
+    const groups = categoryExpression.exec(String.fromCodePoint(codePoint));
+    let index = generalCategories.length - 1; // Cn when nothing else matches
+    if (groups) {
+      for (let i = 1; i < groups.length; i += 1) {
+        if (groups[i] !== undefined) {
+          index = i - 1;
+          break;
+        }
+      }
+    }
+    bit = 2 ** index;
+    if (categoryCache.size >= MAX_CATEGORY_CACHE) {
+      categoryCache.clear();
+    }
+    categoryCache.set(codePoint, bit);
+  }
+  return bit;
+}
 
 type Predicate = {
   negated: boolean;
-  ranges: number[]; // flat list of inclusive [low, high] code point pairs
-  categories: Category[];
+  ranges: Int32Array; // sorted, merged, inclusive [low, high] pairs
+  categories: number; // category mask, 0 when the predicate has no categories
   ascii: Uint8Array; // precomputed result for code points below 128
 };
 
-const categoryPattern = /^(?:L[lmotu]?|M[cen]?|N[dlo]?|P[c-fios]?|Z[lps]?|S[ckmo]?|C[cfno]?)$/;
-const categoryTests = new Map<string, RegExp>();
-
-function categoryTest(name: string): RegExp {
-  let test = categoryTests.get(name);
-  if (!test) {
-    test = new RegExp(`^\\p{${name}}$`, "u");
-    categoryTests.set(name, test);
+function inRanges(ranges: Int32Array, codePoint: number): boolean {
+  let low = 0;
+  let high = (ranges.length >> 1) - 1;
+  while (low <= high) {
+    const middle = (low + high) >> 1;
+    if (codePoint < (ranges[middle * 2] as number)) {
+      high = middle - 1;
+    } else if (codePoint > (ranges[middle * 2 + 1] as number)) {
+      low = middle + 1;
+    } else {
+      return true;
+    }
   }
-  return test;
+  return false;
 }
 
-function testPredicateSlow(predicate: Predicate, codePoint: number): boolean {
-  let hit = false;
-  const ranges = predicate.ranges;
-  for (let i = 0; i < ranges.length; i += 2) {
-    if (codePoint >= (ranges[i] as number) && codePoint <= (ranges[i + 1] as number)) {
-      hit = true;
-      break;
-    }
-  }
-  if (!hit && predicate.categories.length > 0) {
-    const char = String.fromCodePoint(codePoint);
-    for (const category of predicate.categories) {
-      if (category.test.test(char) !== category.negated) {
-        hit = true;
-        break;
-      }
-    }
-  }
+// `categoryOf` is the category bit of the code point, computed once per character.
+function testPredicate(predicate: Predicate, codePoint: number, categoryOf: number): boolean {
+  const hit = inRanges(predicate.ranges, codePoint) || (predicate.categories & categoryOf) !== 0;
   return hit !== predicate.negated;
 }
 
-function makePredicate(negated: boolean, ranges: number[], categories: Category[]): Predicate {
-  const predicate: Predicate = { negated, ranges, categories, ascii: new Uint8Array(128) };
+function mergeRanges(pairs: number[]): Int32Array {
+  const items: [number, number][] = [];
+  for (let i = 0; i < pairs.length; i += 2) {
+    items.push([pairs[i] as number, pairs[i + 1] as number]);
+  }
+  items.sort((x, y) => x[0] - y[0]);
+  const merged: number[] = [];
+  for (const [low, high] of items) {
+    const last = merged.length - 1;
+    if (last > 0 && low <= (merged[last] as number) + 1) {
+      merged[last] = Math.max(merged[last] as number, high);
+    } else {
+      merged.push(low, high);
+    }
+  }
+  return Int32Array.from(merged);
+}
+
+function makePredicate(negated: boolean, ranges: number[], categories: number): Predicate {
+  const predicate: Predicate = { negated, ranges: mergeRanges(ranges), categories, ascii: new Uint8Array(128) };
   for (let codePoint = 0; codePoint < 128; codePoint += 1) {
-    predicate.ascii[codePoint] = testPredicateSlow(predicate, codePoint) ? 1 : 0;
+    predicate.ascii[codePoint] = testPredicate(predicate, codePoint, categories === 0 ? 0 : categoryBit(codePoint)) ? 1 : 0;
   }
   return predicate;
 }
@@ -114,15 +171,19 @@ function literalSource(char: string, inClass: boolean): string {
 
 function charNode(char: string): Node {
   const codePoint = char.codePointAt(0) ?? 0;
-  return { type: "char", predicate: makePredicate(false, [codePoint, codePoint], []) };
+  return { type: "char", predicate: makePredicate(false, [codePoint, codePoint], 0) };
 }
 
 class IRegexpParser {
   private readonly chars: string[];
   private index = 0;
+  private depth = 0;
 
   constructor(pattern: string) {
     this.chars = Array.from(pattern);
+    if (this.chars.length > MAX_IREGEXP_PATTERN_LENGTH) {
+      throw new IRegexpError("pattern too long");
+    }
   }
 
   parse(): Parsed {
@@ -226,16 +287,21 @@ class IRegexpParser {
     }
     if (char === "(") {
       this.index += 1;
+      this.depth += 1;
+      if (this.depth > MAX_IREGEXP_NESTING) {
+        throw new IRegexpError("groups nested too deeply");
+      }
       const inner = this.parseAlternation();
       if (this.peek() !== ")") {
         throw new IRegexpError("unclosed group");
       }
       this.index += 1;
+      this.depth -= 1;
       return { node: inner.node, source: `(?:${inner.source})` };
     }
     if (char === ".") {
       this.index += 1;
-      return { node: { type: "char", predicate: makePredicate(true, [10, 10, 13, 13], []) }, source: "[^\\n\\r]" };
+      return { node: { type: "char", predicate: makePredicate(true, [10, 10, 13, 13], 0) }, source: "[^\\n\\r]" };
     }
     if (char === "[") {
       return this.parseClass();
@@ -244,7 +310,7 @@ class IRegexpParser {
       if (this.peek(1) === "p" || this.peek(1) === "P") {
         const category = this.parseCategory();
         return {
-          node: { type: "char", predicate: makePredicate(false, [], [category.category]) },
+          node: { type: "char", predicate: makePredicate(false, [], category.category) },
           source: category.source
         };
       }
@@ -258,7 +324,7 @@ class IRegexpParser {
     return { node: charNode(char), source: literalSource(char, false) };
   }
 
-  private parseCategory(): { category: Category; source: string } {
+  private parseCategory(): { category: number; source: string } {
     const kind = this.peek(1) as string;
     this.index += 2;
     if (this.peek() !== "{") {
@@ -274,7 +340,8 @@ class IRegexpParser {
       throw new IRegexpError("invalid category escape");
     }
     this.index += 1;
-    return { category: { test: categoryTest(name), negated: kind === "P" }, source: `\\${kind}{${name}}` };
+    const mask = categoryMask(name);
+    return { category: kind === "P" ? ALL_CATEGORIES - mask : mask, source: `\\${kind}{${name}}` };
   }
 
   // Parses a SingleCharEsc starting at a backslash and returns the character it stands for.
@@ -297,7 +364,7 @@ class IRegexpParser {
       source += "^";
     }
     const ranges: number[] = [];
-    const categories: Category[] = [];
+    let categories = 0;
     let items = 0;
     if (this.peek() === "-") {
       this.index += 1;
@@ -326,7 +393,7 @@ class IRegexpParser {
       }
       if (char === "\\" && (this.peek(1) === "p" || this.peek(1) === "P")) {
         const category = this.parseCategory();
-        categories.push(category.category);
+        categories |= category.category;
         source += category.source;
         items += 1;
         continue;
@@ -389,6 +456,7 @@ type Program = {
   out2: Int32Array;
   predicates: (Predicate | null)[];
   start: number;
+  usesCategories: boolean;
 };
 
 // Upper bound of the states a node compiles to; used to refuse a pattern before building.
@@ -526,7 +594,8 @@ function compileProgram(node: Node): Program {
     out1: Int32Array.from(builder.out1),
     out2: Int32Array.from(builder.out2),
     predicates: builder.predicates,
-    start: fragment.start
+    start: fragment.start,
+    usesCategories: builder.predicates.some((predicate) => predicate !== null && predicate.categories !== 0)
   };
 }
 
@@ -566,7 +635,7 @@ function workspaceFor(program: Program): Workspace {
 }
 
 function run(program: Program, input: string, anchored: boolean): boolean {
-  const { kind, out1, out2, predicates, start } = program;
+  const { kind, out1, out2, predicates, start, usesCategories } = program;
   const workspace = workspaceFor(program);
   const { marks, stack } = workspace;
   let current = workspace.current;
@@ -622,6 +691,7 @@ function run(program: Program, input: string, anchored: boolean): boolean {
         index += 1;
       }
     }
+    const categoryOf = usesCategories && codePoint >= 128 ? categoryBit(codePoint) : 0;
     generation += 1;
     matched = false;
     let nextCount = 0;
@@ -629,7 +699,7 @@ function run(program: Program, input: string, anchored: boolean): boolean {
       const s = current[i] as number;
       if (kind[s] === CHAR) {
         const predicate = predicates[s] as Predicate;
-        if (codePoint < 128 ? predicate.ascii[codePoint] === 1 : testPredicateSlow(predicate, codePoint)) {
+        if (codePoint < 128 ? predicate.ascii[codePoint] === 1 : testPredicate(predicate, codePoint, categoryOf)) {
           nextCount = close(next, nextCount, out1[s] as number);
         }
       }
@@ -649,33 +719,69 @@ function run(program: Program, input: string, anchored: boolean): boolean {
 // ---------------------------------------------------------------------------
 // Public helpers
 
-type Compiled = { program: Program; source: string };
+type Compiled = {
+  program: Program;
+  source: string;
+  // Results already computed for a string, so the same pattern and string (for example
+  // one root value tested from every item of a filter) is matched once.
+  memo: [Map<string, boolean>, Map<string, boolean>]; // [search, match]
+};
 
 const cache = new Map<string, Compiled | null>();
+let cachedPatternUnits = 0;
+const memoized = new Set<Compiled>();
+let memoUnits = 0;
 
 function compile(pattern: string): Compiled | null {
   const cached = cache.get(pattern);
   if (cached !== undefined) {
     return cached;
   }
-  let compiled: Compiled | null;
-  try {
-    const parsed = new IRegexpParser(pattern).parse();
-    compiled = { program: compileProgram(parsed.node), source: parsed.source };
-  } catch (error) {
-    if (!(error instanceof IRegexpError)) {
-      throw error;
+  let compiled: Compiled | null = null;
+  // Length check first, before any parsing work (a code point is at most 2 units).
+  if (pattern.length <= MAX_IREGEXP_PATTERN_LENGTH * 2) {
+    try {
+      const parsed = new IRegexpParser(pattern).parse();
+      compiled = { program: compileProgram(parsed.node), source: parsed.source, memo: [new Map(), new Map()] };
+    } catch (error) {
+      if (!(error instanceof IRegexpError)) {
+        throw error;
+      }
     }
-    compiled = null;
   }
-  if (cache.size >= MAX_CACHE_ENTRIES) {
+  if (cache.size >= MAX_CACHE_ENTRIES || cachedPatternUnits + pattern.length > MAX_CACHE_PATTERN_UNITS) {
     cache.clear();
+    cachedPatternUnits = 0;
   }
-  cache.set(pattern, compiled);
+  if (pattern.length <= MAX_CACHE_PATTERN_UNITS) {
+    cache.set(pattern, compiled);
+    cachedPatternUnits += pattern.length;
+  }
   return compiled;
 }
 
-/** True when `pattern` is valid I-Regexp and within the state limit. */
+function matchCompiled(compiled: Compiled, value: string, anchored: boolean): boolean {
+  const memo = compiled.memo[anchored ? 1 : 0];
+  const known = memo.get(value);
+  if (known !== undefined) {
+    return known;
+  }
+  const result = run(compiled.program, value, anchored);
+  if (memoUnits + value.length > MAX_MEMO_UNITS) {
+    for (const entry of memoized) {
+      entry.memo[0].clear();
+      entry.memo[1].clear();
+    }
+    memoized.clear();
+    memoUnits = 0;
+  }
+  memo.set(value, result);
+  memoized.add(compiled);
+  memoUnits += value.length + 1;
+  return result;
+}
+
+/** True when `pattern` is valid I-Regexp and within the length, nesting and state limits. */
 export function isAcceptedIRegexp(pattern: string): boolean {
   return compile(pattern) !== null;
 }
@@ -695,7 +801,7 @@ export function iregexpMatch(value: unknown, pattern: unknown): boolean {
     return false;
   }
   const compiled = compile(pattern);
-  return compiled !== null && run(compiled.program, value, true);
+  return compiled !== null && matchCompiled(compiled, value, true);
 }
 
 /** RFC 9535 search(): some substring matches the pattern. */
@@ -704,5 +810,5 @@ export function iregexpSearch(value: unknown, pattern: unknown): boolean {
     return false;
   }
   const compiled = compile(pattern);
-  return compiled !== null && run(compiled.program, value, false);
+  return compiled !== null && matchCompiled(compiled, value, false);
 }

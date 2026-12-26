@@ -119,3 +119,42 @@ test("I-Regexp: patterns from the document follow the same rules", () => {
   const json = [{ s: "aaaa", p: "(?=a)a+" }, { s: "aaaa", p: "a+" }];
   assert.deepStrictEqual(JSONPath({ path: "$[?match(@.s, @.p)].p", json, filterMode: "rfc" }), ["a+"]);
 });
+
+test("I-Regexp: patterns longer than 4096 code points are refused", () => {
+  assert.equal(isAcceptedIRegexp("[" + "b".repeat(4094) + "]"), true);
+  assert.equal(isAcceptedIRegexp("[" + "b".repeat(4095) + "]"), false);
+  assert.equal(isAcceptedIRegexp("[" + "😀".repeat(4094) + "]"), true);
+  assert.equal(isAcceptedIRegexp("[" + "😀".repeat(4095) + "]"), false);
+  assert.equal(isAcceptedIRegexp("[" + "b".repeat(5000) + "]"), false);
+});
+
+test("I-Regexp: groups nested deeper than 64 are refused without throwing", () => {
+  const nest = (depth: number, close: string) => "(".repeat(depth) + "a" + close.repeat(depth);
+  assert.equal(isAcceptedIRegexp(nest(64, ")")), true);
+  assert.equal(rfcMatch(nest(64, ")*"), "aa"), true);
+  assert.equal(isAcceptedIRegexp(nest(65, ")")), false);
+  assert.equal(rfcMatch(nest(2000, ")"), "a"), false);
+  assert.equal(rfcMatch("(".repeat(3000), "a"), false);
+});
+
+test("I-Regexp: large classes and category sets", () => {
+  const big = "[^" + "bcd".repeat(300) + "x-z\\p{Lu}\\P{L}\\p{Lu}\\p{N}]";
+  assert.equal(rfcMatch(`${big}+`, "éaé"), true);
+  assert.equal(rfcMatch(`${big}+`, "éAé"), false);
+  assert.equal(rfcMatch(`${big}+`, "é1"), false);
+  assert.equal(rfcMatch("[\\p{L}\\P{L}]+", "a1 😀"), true);
+  assert.equal(rfcMatch("[\\p{Ll}\\p{Lu}]+", "aBé"), true);
+  assert.equal(rfcMatch("[\\p{Ll}\\p{Lu}]+", "aBǅ"), false);
+  assert.equal(rfcMatch("\\p{Lt}", "ǅ"), true);
+  assert.equal(rfcMatch("\\p{Cn}", "\u0378"), true);
+  assert.equal(rfcMatch("\\p{Co}", "\ue000"), true);
+  assert.equal(rfcMatch("\\p{C}", "\ud800"), true);
+});
+
+test("I-Regexp: one string tested from many items gives the same results", () => {
+  const s = "é".repeat(5000) + "x";
+  const json = { s, items: Array.from({ length: 50 }, (_, i) => ({ p: i % 2 ? "\\p{L}+x" : "\\p{L}+y" })) };
+  const result = JSONPath({ path: "$.items[?match($.s, @.p)].p", json, filterMode: "rfc" }) as string[];
+  assert.equal(result.length, 25);
+  assert.ok(result.every((p) => p === "\\p{L}+x"));
+});
