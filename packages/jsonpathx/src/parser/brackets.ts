@@ -14,7 +14,7 @@ export type BracketParseResult = {
   nextIndex: number;
 };
 
-export function parseBracketExpression(source: string, startIndex: number): BracketParseResult {
+export function parseBracketExpression(source: string, startIndex: number, filterDepth = 0): BracketParseResult {
   let index = startIndex + 1;
   while (index < source.length && source[index]?.trim() === "") {
     index += 1;
@@ -27,8 +27,12 @@ export function parseBracketExpression(source: string, startIndex: number): Brac
       throw new ParseError("Unterminated filter expression", nextIndex);
     }
     const normalized = stripOuterParens(expression.trim());
+    const node: FilterNode = { type: "Filter", expression: normalized };
+    if (filterDepth > 0) {
+      node.depth = filterDepth;
+    }
     return {
-      node: { type: "Filter", expression: normalized },
+      node,
       nextIndex: nextIndex + 1
     };
   }
