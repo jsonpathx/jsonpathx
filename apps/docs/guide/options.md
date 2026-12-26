@@ -198,7 +198,7 @@ Live objects with cycles do not need the limit: `..` does not walk a value again
 
 ### `maxWork`
 
-How many nodes queries inside filter expressions and function arguments may visit in one query call, counted over all of them. Past it the query throws a `JSONPathLimitError` (with `option: 'maxWork'`) instead of running for minutes or hours; `ignoreEvalErrors` does not hide it. Selectors of the query itself and simple member paths such as `@.price` are not counted.
+How many units of work filters may do in one query call, counted over all of them. Each node a query inside a filter expression or function argument produces counts two units; comparisons of arrays and objects, `length()` of an object, long strings and `match()`/`search()` count by the size of the values (see [Limits of filter queries](../rfc9535-compliance.md#limits-of-filter-queries)). The default of 8,000,000 allows at most about four million nodes. Past it the query throws a `JSONPathLimitError` (with `option: 'maxWork'`) instead of running for minutes or hours; `ignoreEvalErrors` does not hide it. Selectors of the query itself and simple member paths such as `@.price` are not counted.
 
 **Type**: `number` (a positive integer, or `Infinity` to turn the limit off)
 **Default**: `8000000`
@@ -329,7 +329,7 @@ interface QueryOptions {
 
   // Limits
   maxDepth?: number;  // Levels `..` may walk (default 1000)
-  maxWork?: number;   // Nodes queries inside filters may visit (default 8,000,000)
+  maxWork?: number;   // Units of work filters may do (default 8,000,000: about 4M nodes)
 
   // Parent tracking
   includeParents?: boolean;
