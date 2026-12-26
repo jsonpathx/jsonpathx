@@ -170,6 +170,32 @@ const result = await JSONPath.query('$.items[?(@.value > 15)]', data, {
 - Heterogeneous data
 - Graceful degradation
 
+## Limits
+
+### `maxDepth`
+
+How many levels recursive descent (`..`) may walk below the node it starts from. A deeper document makes the query throw a `JSONPathLimitError` instead of exhausting the stack or the heap; `ignoreEvalErrors` does not hide it.
+
+**Type**: `number` (a positive integer, or `Infinity` to turn the limit off)
+**Default**: `1000`
+
+```typescript
+import { JSONPath, JSONPathLimitError } from '@jsonpathx/jsonpathx';
+
+try {
+  JSONPath({ path: '$..name', json: untrusted });
+} catch (error) {
+  if (error instanceof JSONPathLimitError) {
+    console.error(`Nested deeper than ${error.limit} levels`);
+  }
+}
+
+// A trusted document that is known to be deep
+JSONPath({ path: '$..name', json: trusted, maxDepth: 10_000 });
+```
+
+Live objects with cycles do not need the limit: `..` does not walk a value again below itself. See [Limits of recursive descent](../rfc9535-compliance.md#limits-of-recursive-descent).
+
 ## Advanced Options
 
 ### `includeParents`
@@ -277,6 +303,9 @@ interface QueryOptions {
   // Error handling
   ignoreEvalErrors?: boolean;
 
+  // Limits
+  maxDepth?: number;  // Levels `..` may walk (default 1000)
+
   // Parent tracking
   includeParents?: boolean;
 
@@ -298,6 +327,7 @@ const defaultOptions: QueryOptions = {
   sandbox: {},
   enableCache: false,
   ignoreEvalErrors: false,
+  maxDepth: 1000,
   includeParents: false,
   preventEval: false
 };

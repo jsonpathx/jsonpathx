@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.0 - 2026-12-26
+
+### Added
+- **`maxDepth` option.** Recursive descent (`..`) walks at most `maxDepth` levels below the node it starts from; default 1,000. A deeper document makes the query throw the new `JSONPathLimitError` (exported, with `option` and `limit`) instead of exhausting the heap or the stack: before, `$..*` on a 100,000-deep document ended the process with an out-of-memory error that cannot be caught. `ignoreEvalErrors` does not hide the error. Set a higher value, or `Infinity`, for trusted deep documents; a value that is not a positive integer or `Infinity` throws a `TypeError`. See [Limits of recursive descent](./rfc9535-compliance.md#limits-of-recursive-descent).
+
+### Fixed
+- **Recursive descent stops at cycles.** On a live object with a cycle, `..` no longer runs until the process runs out of memory. A value that is one of its own ancestors stays a member of its parent (`$..*` lists it once at that position) but is not walked again. Only cycles are cut: a value shared by several parents is still walked under each of them, so results for documents without cycles are unchanged.
+- **Paths of deep results cost linear time.** Results share their parent's location instead of copying the whole key array at each level, and path strings and pointers are built from the parent's. `$..*` with `resultType: 'path'` took about 7 seconds on a 10,000-deep document and over 20 seconds on a 20,000-deep one; both now take milliseconds. Path, pointer and parent chain output is unchanged.
+- **Internal caches are bounded.** The caches for compiled paths, native and safe filter expressions and the `match()`/`search()` checks drop old entries (least recently used first, approximately) once they hold 1,000 entries or 262,144 characters of keys (the I-Regexp pattern cache keeps its limits and uses the same eviction). Before, the compiled-path and native-expression caches never dropped entries, so every distinct path stayed in memory (about 470 MB for 400,000 distinct paths), and the `match()`/`search()` check cache had no limit on key length.
+- **Filter nesting is capped.** In `filterMode: 'rfc'` a filter nests at most 64 levels (parenthesised groups, `!`, function calls and filters inside queries); deeper filters are refused with a parse error instead of a `RangeError` from the call stack. Long `&&`/`||` chains are not nesting: a filter with thousands of terms now evaluates instead of overflowing the stack.
+
 ## 0.3.2 - 2026-12-26
 
 ### Fixed

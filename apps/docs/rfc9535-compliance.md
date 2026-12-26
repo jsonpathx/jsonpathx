@@ -204,6 +204,31 @@ await JSONPath.query('$..items[*]', data);
 await JSONPath.query('$..user..email', data);
 ```
 
+#### Limits of recursive descent
+
+- **Depth.** `..` walks at most `maxDepth` levels below the node it starts from (default 1,000; typical JSON is far shallower). A deeper document makes the query throw a `JSONPathLimitError` (with `option: 'maxDepth'` and `limit`), so a hostile or very deep document cannot exhaust the stack or the heap. `ignoreEvalErrors` does not hide this error. Set `maxDepth` higher, or to `Infinity`, for documents you trust:
+  ```typescript
+  import { JSONPath, JSONPathLimitError } from '@jsonpathx/jsonpathx';
+
+  try {
+    JSONPath({ path: '$..id', json: untrusted });
+  } catch (error) {
+    if (error instanceof JSONPathLimitError) {
+      // the document is nested deeper than error.limit levels
+    }
+  }
+
+  JSONPath({ path: '$..id', json: trusted, maxDepth: 10_000 });
+  ```
+- **Cycles.** Parsed JSON cannot contain cycles, but live JavaScript objects can. When `..` reaches a value that is one of its own ancestors, it does not walk that value again: the value is still a member of its parent (so `$..*` lists it once at that position), but nothing below it is visited a second time. A value shared by several parents without a cycle is walked under each parent, with the same results as a copy of the document.
+  ```typescript
+  const doc = { a: { b: 1 } };
+  doc.a.self = doc;
+  JSONPath({ path: '$..*', json: doc, resultType: 'path' });
+  // ["$['a']", "$['a']['b']", "$['a']['self']"]
+  ```
+- **Size.** Within the depth limit the time grows linearly with the number of nodes walked, also when paths are returned. A query can still select many nodes: `$..*..*` lists each node once for every ancestor, as RFC 9535 defines.
+
 **Test Coverage**: ✅ `tests/rfc9535/descendant-selector.test.ts`
 
 ---
@@ -423,9 +448,11 @@ describe('RFC 9535 - Filter Selector', () => {
 
 ## Known Limitations
 
-### None
+jsonpathx passes the RFC 9535 compliance test suite. It applies these resource limits, which valid queries on ordinary documents do not reach:
 
-jsonpathx is fully compliant with RFC 9535. There are no known limitations or deviations from the standard.
+- Recursive descent walks at most `maxDepth` levels (default 1,000), see [Limits of recursive descent](#limits-of-recursive-descent).
+- A filter expression nests at most 64 levels: each parenthesised group, `!`, function call and filter inside a query adds one level. Deeper filters are refused with a parse error. Chains of `&&` and `||` are not nesting and may be of any length.
+- Patterns of `match()` and `search()` are limited as described in [Regular expressions in match() and search()](#regular-expressions-in-match-and-search).
 
 ---
 

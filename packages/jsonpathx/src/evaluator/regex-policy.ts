@@ -10,10 +10,10 @@ import { ParseError } from "../parser/errors.js";
 import { parseFilterExpression } from "../filter/rfc.js";
 import { parseSafeExpression } from "../eval/safe.js";
 import type { EvalOptions } from "./evaluate.js";
+import { BoundedCache, QUERY_CACHE_ENTRIES, QUERY_CACHE_KEY_UNITS } from "../core/bounded-cache.js";
 
 const regexFunctions = new Set(["match", "search"]);
-const MAX_CACHE_ENTRIES = 1000;
-const checked = new Map<string, boolean>();
+const checked = new BoundedCache<boolean>("regex policy", QUERY_CACHE_ENTRIES, QUERY_CACHE_KEY_UNITS);
 
 type Mode = { rfc: boolean; safe: boolean; shadowed: Set<string> };
 
@@ -131,9 +131,6 @@ export function assertLiteralRegexPatterns(path: string, options: EvalOptions & 
       ast = null;
     }
     ok = ast === null || pathIsLiteralOnly(ast, { rfc, safe, shadowed });
-    if (checked.size >= MAX_CACHE_ENTRIES) {
-      checked.clear();
-    }
     checked.set(key, ok);
   }
   if (!ok) {

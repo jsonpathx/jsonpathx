@@ -1,5 +1,4 @@
-import type { EvalContext } from "../evaluator/context.js";
-import { toPathString, toPointer } from "./path.js";
+import { stepPathString, stepPointer, type EvalContext } from "../evaluator/context.js";
 
 export type ResultPayload = {
   value: unknown;
@@ -15,8 +14,8 @@ export type AllTypesResult = ResultPayload[];
 export function buildPayload(context: EvalContext): ResultPayload {
   return {
     value: context.value,
-    path: toPathString(context.path),
-    pointer: toPointer(context.path),
+    path: stepPathString(context.step),
+    pointer: stepPointer(context.step),
     parent: context.parent,
     parentProperty: context.parentProperty,
     parentChain: context.parentChain

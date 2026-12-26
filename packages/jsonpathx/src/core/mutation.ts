@@ -1,6 +1,6 @@
 import { evaluateContexts } from "../evaluator/index.js";
 import type { QueryOptions } from "../evaluator/index.js";
-import type { PathKey } from "../evaluator/context.js";
+import { contextPath, type PathKey } from "../evaluator/context.js";
 import { buildPayload } from "../results/payload.js";
 import { toPathString } from "../results/path.js";
 import { parsePath } from "../parser/index.js";
@@ -185,7 +185,8 @@ type Target = {
 function resolveTargets(data: unknown, path: string, options: MutationOptions): Target[] {
   const contexts = evaluateContexts(path, data, options);
   return contexts.map((context) => {
-    const target: Target = { keys: context.path, path: toPathString(context.path), value: context.value };
+    const keys = contextPath(context);
+    const target: Target = { keys, path: toPathString(keys), value: context.value };
     if (options.callback) {
       const value = options.callback(context.value, context.payloadType ?? "value", buildPayload(context));
       if (value !== undefined) {

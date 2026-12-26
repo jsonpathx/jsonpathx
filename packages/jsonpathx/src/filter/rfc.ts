@@ -2,7 +2,13 @@ import type { FilterNode, PathNode, RecursiveNode, ScriptNode, SegmentNode, Type
 import { parsePath } from "../parser/index.js";
 import { ParseError } from "../parser/errors.js";
 import type { EvalContext } from "../evaluator/context.js";
-import { createRootContext, createChildContext } from "../evaluator/context.js";
+import {
+  createRootContext,
+  createChildContext,
+  createParentContext,
+  createSameStepContext
+} from "../evaluator/context.js";
+import { isLimitError } from "../evaluator/limits.js";
 import { collectDescendants } from "../evaluator/recursive.js";
 import { applySelector } from "../evaluator/selectors.js";
 import { matchesTypeSelector } from "../evaluator/types.js";
@@ -35,8 +41,14 @@ const logicalOperators = new Set(["&&", "||"]);
 const functionsRequiringComparison = new Set(["length", "count", "value"]);
 const filterExpressionCache = new WeakMap<FilterNode, FilterExpression>();
 
-export function parseFilterExpression(source: string): FilterExpression {
-  const parser = new FilterParser(source);
+/**
+ * Most levels of nesting in a filter. Each parenthesised group, `!`, function call and
+ * filter inside a query adds one level.
+ */
+export const MAX_FILTER_NESTING = 64;
+
+export function parseFilterExpression(source: string, nesting = 0): FilterExpression {
+  const parser = new FilterParser(source, nesting);
   const expr = parser.parseExpression();
   parser.skipWhitespace();
   if (!parser.isAtEnd()) {
@@ -447,7 +459,7 @@ function applySegment(
     case "Child":
       return contexts.flatMap((context) => applySelector(context, segment.selector));
     case "Recursive":
-      return applyRecursive(segment, contexts);
+      return applyRecursive(segment, contexts, options);
     case "Filter":
       return applyFilter(segment, contexts, options, root);
     case "Script":
@@ -463,8 +475,8 @@ function applySegment(
   }
 }
 
-function applyRecursive(segment: RecursiveNode, contexts: EvalContext[]) {
-  const descendants = contexts.flatMap((context) => collectDescendants(context));
+function applyRecursive(segment: RecursiveNode, contexts: EvalContext[], options: EvalOptions) {
+  const descendants = contexts.flatMap((context) => collectDescendants(context, options));
   const selector = segment.selector;
   if (!selector) {
     return descendants;
@@ -492,7 +504,7 @@ function applyFilter(
           matches.push(target);
         }
       } catch (error) {
-        if (options.ignoreEvalErrors) {
+        if (options.ignoreEvalErrors && !isLimitError(error)) {
           continue;
         }
         throw error;
@@ -513,7 +525,7 @@ function applyScript(
     try {
       result = evaluateScript(segment.expression, context, root, options);
     } catch (error) {
-      if (options.ignoreEvalErrors) {
+      if (options.ignoreEvalErrors && !isLimitError(error)) {
         return [];
       }
       throw error;
@@ -533,15 +545,7 @@ function applyParent(contexts: EvalContext[]): EvalContext[] {
     if (context.parent === undefined || context.parentProperty === undefined) {
       return [];
     }
-    const path = context.path.slice(0, -1);
-    return [
-      {
-        value: context.parent,
-        path,
-        parent: undefined,
-        parentProperty: undefined
-      }
-    ];
+    return [createParentContext(context)];
   });
 }
 
@@ -549,13 +553,14 @@ function applyPropertyName(contexts: EvalContext[]): EvalContext[] {
   return contexts.flatMap((context) => {
     if (context.parentProperty !== undefined) {
       return [
-        {
-          value: String(context.parentProperty),
-          path: context.path,
-          parent: context.parent,
-          parentProperty: context.parentProperty,
-          payloadType: "property"
-        }
+        createSameStepContext(
+          context,
+          String(context.parentProperty),
+          context.parent,
+          context.parentProperty,
+          "property",
+          context.trackPath
+        )
       ];
     }
     const value = context.value;
@@ -563,13 +568,7 @@ function applyPropertyName(contexts: EvalContext[]): EvalContext[] {
       return [];
     }
     const keys = Object.keys(value as Record<string, unknown>);
-    return keys.map((key) => ({
-      value: key,
-      path: context.path.concat(key),
-      parent: context.value,
-      parentProperty: key,
-      payloadType: "property"
-    }));
+    return keys.map((key) => createChildContext(context, key, key, "property"));
   });
 }
 
@@ -583,14 +582,11 @@ function applyTypeSelector(
 function expandFilterTargets(context: EvalContext): EvalContext[] {
   const value = context.value;
   if (Array.isArray(value)) {
-    return value.map((entry, index) =>
-      createChildContext(context, index, entry)
-    );
+    return value.map((entry, index) => createChildContext(context, index, entry));
   }
   if (value && typeof value === "object") {
-    return Object.keys(value as Record<string, unknown>).map((key) =>
-      createChildContext(context, key, (value as Record<string, unknown>)[key])
-    );
+    const record = value as Record<string, unknown>;
+    return Object.keys(record).map((key) => createChildContext(context, key, record[key]));
   }
   return [];
 }
@@ -655,6 +651,32 @@ function validateBooleanExpression(expr: FilterExpression): void {
   }
 }
 
+/** `a op b op c ...` as a balanced tree, so its depth grows with log2 of its length. */
+function balancedChain(operator: "&&" | "||", operands: FilterExpression[]): FilterExpression {
+  let level = operands;
+  while (level.length > 1) {
+    const next: FilterExpression[] = [];
+    for (let i = 0; i < level.length; i += 2) {
+      const left = level[i] as FilterExpression;
+      const right = level[i + 1];
+      next.push(right === undefined ? left : { type: "Binary", operator, left, right });
+    }
+    level = next;
+  }
+  return level[0] as FilterExpression;
+}
+
+function parseNestedFilters(ast: PathNode, nesting: number): void {
+  const paths = ast.type === "UnionPath" ? ast.paths : [ast];
+  for (const path of paths) {
+    for (const segment of path.segments) {
+      if (segment.type === "Filter" && !filterExpressionCache.has(segment)) {
+        filterExpressionCache.set(segment, parseFilterExpression(segment.expression, nesting));
+      }
+    }
+  }
+}
+
 function isSingularPath(ast: PathNode): boolean {
   if (ast.type === "UnionPath") {
     return false;
@@ -682,9 +704,25 @@ function isSingularPath(ast: PathNode): boolean {
 class FilterParser {
   source: string;
   index = 0;
+  private depth: number;
 
-  constructor(source: string) {
+  constructor(source: string, nesting: number) {
     this.source = source;
+    this.depth = nesting;
+    if (nesting > MAX_FILTER_NESTING) {
+      throw new ParseError(`Filter expression nesting is deeper than ${MAX_FILTER_NESTING} levels`, 0);
+    }
+  }
+
+  private enter(): void {
+    this.depth += 1;
+    if (this.depth > MAX_FILTER_NESTING) {
+      throw new ParseError(`Filter expression nesting is deeper than ${MAX_FILTER_NESTING} levels`, this.index);
+    }
+  }
+
+  private leave(): void {
+    this.depth -= 1;
   }
 
   parseExpression(): FilterExpression {
@@ -692,31 +730,29 @@ class FilterParser {
   }
 
   parseOr(): FilterExpression {
-    let expr = this.parseAnd();
+    const operands = [this.parseAnd()];
     while (true) {
       this.skipWhitespace();
       if (this.match("||")) {
-        const right = this.parseAnd();
-        expr = { type: "Binary", operator: "||", left: expr, right };
+        operands.push(this.parseAnd());
         continue;
       }
       break;
     }
-    return expr;
+    return balancedChain("||", operands);
   }
 
   parseAnd(): FilterExpression {
-    let expr = this.parseComparison();
+    const operands = [this.parseComparison()];
     while (true) {
       this.skipWhitespace();
       if (this.match("&&")) {
-        const right = this.parseComparison();
-        expr = { type: "Binary", operator: "&&", left: expr, right };
+        operands.push(this.parseComparison());
         continue;
       }
       break;
     }
-    return expr;
+    return balancedChain("&&", operands);
   }
 
   parseComparison(): FilterExpression {
@@ -746,7 +782,9 @@ class FilterParser {
   parseUnary(): FilterExpression {
     this.skipWhitespace();
     if (this.match("!")) {
+      this.enter();
       const expr = this.parseUnary();
+      this.leave();
       return { type: "Unary", operator: "!", expr };
     }
     return this.parsePrimary();
@@ -757,7 +795,9 @@ class FilterParser {
     const char = this.peek();
     if (char === "(") {
       this.index += 1;
+      this.enter();
       const expr = this.parseExpression();
+      this.leave();
       this.skipWhitespace();
       if (!this.match(")")) {
         throw new ParseError("Unclosed parenthetical expression", this.index);
@@ -801,6 +841,7 @@ class FilterParser {
     }
     const args: FilterExpression[] = [];
     this.skipWhitespace();
+    this.enter();
     if (!this.match(")")) {
       while (true) {
         args.push(this.parseExpression());
@@ -813,6 +854,7 @@ class FilterParser {
         }
       }
     }
+    this.leave();
 
     if (!["length", "count", "match", "search", "value"].includes(name)) {
       throw new ParseError(`Unknown function: ${name}`, this.index);
@@ -845,6 +887,9 @@ class FilterParser {
     const scope = this.source[start] === "$" ? "root" : "current";
     const path = this.readPathString();
     const ast = parsePath(path);
+    // Filters inside the query are parsed now, one level deeper, so nesting is checked
+    // before evaluation. The evaluator reuses them from the cache.
+    parseNestedFilters(ast, this.depth + 1);
     const singular = isSingularPath(ast);
     return { type: "Path", path, ast, singular, scope };
   }

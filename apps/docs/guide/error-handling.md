@@ -27,6 +27,27 @@ try {
 }
 ```
 
+## Limit Errors
+
+A query that reaches a resource limit throws instead of exhausting the stack or the heap:
+
+- Recursive descent (`..`) deeper than the `maxDepth` option (default 1,000 levels) throws a `JSONPathLimitError`. Its `option` is `'maxDepth'` and its `limit` the limit that was reached. `ignoreEvalErrors` does not hide it.
+- A filter expression nested deeper than 64 levels (parenthesised groups, `!`, function calls and filters inside queries) is refused with a parse error.
+
+```typescript
+import { JSONPath, JSONPathLimitError } from '@jsonpathx/jsonpathx';
+
+try {
+  JSONPath({ path: '$..id', json: untrusted });
+} catch (error) {
+  if (error instanceof JSONPathLimitError) {
+    console.error(`Document nested deeper than ${error.limit} levels`);
+  } else {
+    throw error;
+  }
+}
+```
+
 ## QueryBuilder Errors
 
 ```typescript

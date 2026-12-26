@@ -12,6 +12,7 @@ import {
 } from "./evaluator/index.js";
 export { query, querySync, type QueryConfig, type QueryOptions, type FilterMode } from "./evaluator/index.js";
 export { JSONPathQuery } from "./core/query-instance.js";
+export { JSONPathLimitError } from "./evaluator/limits.js";
 import { QueryBuilder, createQueryBuilder } from "./core/builder.js";
 export { QueryBuilder, createQueryBuilder } from "./core/builder.js";
 import {
