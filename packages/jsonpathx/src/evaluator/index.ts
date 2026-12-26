@@ -1,4 +1,5 @@
 import { parsePath } from "../parser/index.js";
+import type { PathNode } from "../ast/index.js";
 import { formatPayloads, type ResultType } from "../results/index.js";
 import { compilePath, type CompiledPath } from "./compiled.js";
 import type { EvalOptions } from "./evaluate.js";
@@ -78,7 +79,7 @@ export function querySync<T = unknown>(
   const useCache = options.enableCache ?? isGlobalCacheEnabled();
   if (useCache) {
     // Checked before the cache, so a cached result never bypasses the refusal.
-    assertLiteralRegexPatterns(path, options);
+    assertLiteralRegexPatterns(path, options, parsedQuery);
     const cache = getGlobalCache();
     const key = QueryCache.createKey(path, data);
     const cached = cache.get(key);
@@ -101,7 +102,7 @@ export function evaluateContexts(path: string, data: unknown, options: QueryOpti
   if (options.maxDepth !== undefined) {
     resolveMaxDepth(options.maxDepth);
   }
-  assertLiteralRegexPatterns(path, options);
+  assertLiteralRegexPatterns(path, options, parsedQuery);
   // A result type other than "value" makes the evaluator track key arrays.
   const evalOptions: QueryOptions = { ...options, resultType: "all" };
   return withRegexMemo(() => getCompiled(path)(data, evalOptions));
@@ -114,8 +115,14 @@ function getCompiled(path: string): CompiledPath {
   }
   const ast = parsePath(path);
   const compiled = compilePath(ast);
+  compiled.ast = ast;
   compiledCache.set(path, compiled);
   return compiled;
+}
+
+/** The parsed path of the compiled-path cache, for the regex policy. */
+function parsedQuery(path: string): PathNode {
+  return getCompiled(path).ast as PathNode;
 }
 
 function attachParentChains(
@@ -146,7 +153,7 @@ export function JSONPath(options: JSONPathOptions): unknown {
   if (options.maxDepth !== undefined) {
     resolveMaxDepth(options.maxDepth);
   }
-  assertLiteralRegexPatterns(options.path, options);
+  assertLiteralRegexPatterns(options.path, options, parsedQuery);
   return withRegexMemo(() => runJSONPath(options));
 }
 

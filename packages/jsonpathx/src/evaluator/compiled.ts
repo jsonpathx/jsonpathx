@@ -26,10 +26,12 @@ import { applySelector } from "./selectors.js";
 import { matchesTypeSelector } from "./types.js";
 import { evaluateExpression, normalizeEvalExpression } from "../eval/index.js";
 import type { EvalOptions } from "./evaluate.js";
-import { evaluateFilterExpression, parseFilterExpression } from "../filter/rfc.js";
+import { evaluateFilterExpression, parsedFilter } from "../filter/rfc.js";
 
 export type CompiledPath = ((json: unknown, options: EvalOptions) => EvalContext[]) & {
   runValues?: (json: unknown, options: EvalOptions) => unknown[] | null;
+  /** The parsed path, shared with the regex policy so filters are parsed once. */
+  ast?: PathNode;
 };
 
 type SegmentRunner = (
@@ -356,16 +358,13 @@ function buildRecursiveRunner(segment: RecursiveNode): SegmentRunner {
 }
 
 function buildFilterRunner(segment: FilterNode): SegmentRunner {
-  let rfcExpression: ReturnType<typeof parseFilterExpression> | null = null;
   const canEvalFast = !segment.expression.includes("@path");
   let nativeEval: ((...args: unknown[]) => unknown) | null = null;
   let nativeUsesPath = false;
   return (contexts, options, root) =>
     contexts.flatMap((context) => {
       if (options.filterMode === "rfc") {
-        if (!rfcExpression) {
-          rfcExpression = parseFilterExpression(segment.expression);
-        }
+        const rfcExpression = parsedFilter(segment);
         const targets = expandFilterTargets(context);
         const matches: EvalContext[] = [];
         for (const target of targets) {

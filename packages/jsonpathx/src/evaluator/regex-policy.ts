@@ -112,7 +112,11 @@ function pathIsLiteralOnly(ast: PathNode, mode: Mode): boolean {
  * Throws a ParseError when a match() or search() call in `path` takes its pattern from
  * anything other than a literal, unless `allowDynamicRegex` is set.
  */
-export function assertLiteralRegexPatterns(path: string, options: EvalOptions & { allowDynamicRegex?: boolean }): void {
+export function assertLiteralRegexPatterns(
+  path: string,
+  options: EvalOptions & { allowDynamicRegex?: boolean },
+  parse: (path: string) => PathNode = parsePath
+): void {
   if (options.allowDynamicRegex === true) {
     return;
   }
@@ -132,7 +136,7 @@ export function assertLiteralRegexPatterns(path: string, options: EvalOptions & 
   if (ok === undefined) {
     let ast: PathNode | null = null;
     try {
-      ast = parsePath(path);
+      ast = parse(path);
     } catch {
       ast = null;
     }

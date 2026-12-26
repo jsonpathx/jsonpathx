@@ -39,7 +39,8 @@ const comparisonOperators = new Set(["==", "!=", "<", "<=", ">", ">="]);
 const logicalOperators = new Set(["&&", "||"]);
 
 const functionsRequiringComparison = new Set(["length", "count", "value"]);
-const filterExpressionCache = new WeakMap<FilterNode, FilterExpression>();
+/** Parsed filters, or the error their parse gave, so a filter is parsed at most once. */
+const filterExpressionCache = new WeakMap<FilterNode, FilterExpression | { error: unknown }>();
 
 /**
  * Most levels of nesting in a filter. Each parenthesised group, function call, bracket
@@ -662,14 +663,23 @@ function validateBooleanExpression(expr: FilterExpression): void {
   }
 }
 
-/** The parsed expression of a filter inside a query, at the filter's own level. */
+/** The parsed expression of a filter, at the filter's own nesting level. */
 export function parsedFilter(segment: FilterNode): FilterExpression {
-  let expr = filterExpressionCache.get(segment);
-  if (!expr) {
-    expr = parseFilterExpression(segment.expression, segment.depth ?? 0);
-    filterExpressionCache.set(segment, expr);
+  const cached = filterExpressionCache.get(segment);
+  if (cached && "error" in cached) {
+    throw cached.error;
   }
-  return expr;
+  if (cached) {
+    return cached;
+  }
+  try {
+    const expr = parseFilterExpression(segment.expression, segment.depth ?? 0);
+    filterExpressionCache.set(segment, expr);
+    return expr;
+  } catch (error) {
+    filterExpressionCache.set(segment, { error });
+    throw error;
+  }
 }
 
 const nestingErrors = new WeakSet<ParseError>();

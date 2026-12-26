@@ -413,6 +413,8 @@ test("filter nesting: groups, !, calls and @/$ queries count the same at any lev
   assert.doesNotThrow(() => rfc(mixedNesting(64)));
   assertNestingRefused(mixedNesting(65), [{ a: 1 }], "mixed 65");
   assertNestingRefused(mixedNesting(70), [{ a: 1 }], "mixed 70");
+  // A bracketed selector is not a level: the outermost filter, 64 nested ones and ['a'].
+  assert.doesNotThrow(() => rfc(`$${"[?@".repeat(65)}['a']${"]".repeat(65)}`));
   // Function arguments: a filter inside length() or match() is one more level.
   const inArgs = (levels: number, call: (inner: string) => string) =>
     `$[?${"@[?".repeat(levels)}${call("@[?@.a]")}${"]".repeat(levels)}]`;
@@ -445,12 +447,24 @@ test("filter nesting: the same query text is judged by its own level, also when 
   }
 });
 
+test("filter nesting: the regex policy and the evaluation parse a query once", () => {
+  const body = Array(2000).fill("@.a").join(" && ");
+  for (const root of ["@", "$"]) {
+    const path = `$[?${`${root}[?`.repeat(63)}match(@.a, 'x') && ${body}${"]".repeat(63)}]`;
+    filterParseWork.units = 0;
+    assert.deepEqual(JSONPath({ path, json: [1], filterMode: "rfc" }), []);
+    assert.ok(filterParseWork.units <= 130 * path.length + 1000, `${root}: ${filterParseWork.units} for ${path.length}`);
+  }
+});
+
 test("filter nesting: parse work stays linear for hidden deep nesting", () => {
   const n = 5000;
   const inner = `${"@[?".repeat(n)}@${"]".repeat(n)}`;
   for (const path of [
     `$[?@.\`\\' == 1 || ${inner} || 'x' == 'x']`,
-    `$[?@.\`\\' == 1 || ${"$[?".repeat(n)}@${"]".repeat(n)} || 'x' == 'x']`
+    `$[?@.\`\\' == 1 || ${"$[?".repeat(n)}@${"]".repeat(n)} || 'x' == 'x']`,
+    // match() makes the regex policy read the query too: it shares the parse.
+    `$[?match(@.a, 'x') || ${inner}]`
   ]) {
     filterParseWork.units = 0;
     assert.throws(() => JSONPath({ path, json: [[1]], filterMode: "rfc" }), ParseError);
