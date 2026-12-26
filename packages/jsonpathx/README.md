@@ -107,6 +107,8 @@ await JSONPath.query('$.store.book[?@.price < 10].title', data);
 await JSONPath.query("$.store.book[?match(@.title, 'M.*')]", data);
 ```
 
+In a standard filter `@.title.length` is the member named `length`, as in RFC 9535, not the length of the title: write `length(@.title)`, or use `eval: 'safe'` for JavaScript semantics.
+
 JavaScript-style filters (`@.title.startsWith('M')`, `===`, `@path`, `@parent`, `@property`, `@root`, sandbox names) and scripts (`[(@.length-1)]`) need the `eval` option and otherwise throw `Evaluation is disabled`:
 
 - `filterMode: 'rfc'` reads every filter as an RFC 9535 filter (no `eval` needed). It takes only RFC 9535 syntax: since 0.5.0 a filter that uses `@path`, `@parent`, `@property`, `@parentProperty`, `@root`, `$name`, `^`, `~`, type selectors, backtick names or scripts throws a `ParseError` ("not RFC 9535 filter syntax") when it is reached, also with `ignoreEvalErrors`, instead of being read as a member name such as `@.path`.

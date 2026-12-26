@@ -31,6 +31,9 @@ export function parseBracketExpression(source: string, startIndex: number, filte
     if (filterDepth > 0) {
       node.depth = filterDepth;
     }
+    if (hasNonRfcBlank(source, startIndex + 1, nextIndex)) {
+      node.nonRfcBlank = true;
+    }
     return {
       node,
       nextIndex: nextIndex + 1
@@ -53,6 +56,40 @@ export function parseBracketExpression(source: string, startIndex: number, filte
     node: { type: "Child", selector },
     nextIndex
   };
+}
+
+/** RFC 9535 blank space: space, horizontal tab, line feed, carriage return. */
+const RFC_BLANKS = new Set([" ", "\t", "\n", "\r"]);
+
+/**
+ * True when source[start, end) holds, outside string literals, whitespace that the
+ * parser skips (it trims with String.prototype.trim) but RFC 9535 does not allow, such
+ * as U+00A0, U+2028, U+3000 or U+FEFF. One pass over the text.
+ */
+function hasNonRfcBlank(source: string, start: number, end: number): boolean {
+  let inQuote: string | null = null;
+  let escaped = false;
+  for (let i = start; i < end; i += 1) {
+    const char = source[i] as string;
+    if (inQuote) {
+      if (escaped) {
+        escaped = false;
+      } else if (char === "\\") {
+        escaped = true;
+      } else if (char === inQuote) {
+        inQuote = null;
+      }
+      continue;
+    }
+    if (char === "'" || char === "\"") {
+      inQuote = char;
+      continue;
+    }
+    if (!RFC_BLANKS.has(char) && char.trim() === "") {
+      return true;
+    }
+  }
+  return false;
 }
 
 function readBalancedParens(source: string, startIndex: number) {

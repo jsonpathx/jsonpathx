@@ -811,9 +811,20 @@ const standardFilterCache = new WeakMap<FilterNode, FilterExpression | null>();
  * which accepts `@path`, `@parent`, `@property`, `@root` and `$name` as `@.path` and
  * so on. Those names mean something else in JavaScript-style filters, so a query must
  * start with `@` or `$` followed by `.`, `[` or nothing, and contain only standard
- * segments; filters inside it are checked the same way.
+ * segments; filters inside it are checked the same way. A filter whose brackets hold a
+ * blank other than space, tab, line feed or carriage return (outside strings) is not
+ * standard either: the parsers skip any whitespace.
  */
 export function standardFilter(segment: FilterNode): FilterExpression | null {
+  return segment.nonRfcBlank ? null : standardFilterSyntax(segment);
+}
+
+/**
+ * standardFilter without the blank rule: the parsed expression when the filter's syntax
+ * and queries are standard, whatever blanks separate its tokens. The match()/search()
+ * pattern check reads filters with it, so a blank does not change what that check sees.
+ */
+export function standardFilterSyntax(segment: FilterNode): FilterExpression | null {
   const cached = standardFilterCache.get(segment);
   if (cached !== undefined) {
     return cached;
@@ -891,8 +902,9 @@ function isStandardQuery(source: string, ast: PathNode): boolean {
         }
         continue;
       case "Filter":
-        // Nesting is bounded: parsedFilter refuses filters past MAX_FILTER_NESTING.
-        if (standardFilter(segment) === null) {
+        // Nesting is bounded: parsedFilter refuses filters past MAX_FILTER_NESTING. Blanks
+        // are not checked here: the text of the outermost filter holds this one's.
+        if (standardFilterSyntax(segment) === null) {
           return false;
         }
         continue;

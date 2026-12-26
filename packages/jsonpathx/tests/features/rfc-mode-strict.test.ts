@@ -178,3 +178,67 @@ test("the default filter mode is unchanged for non-RFC filters", () => {
     [{ b: [1, 2], path: "p", parent: "q", property: "r", parentProperty: "s", root: "t", x: 1, s: "ab" }]
   );
 });
+
+// RFC 9535 blank space is only space, tab, line feed and carriage return. The parsers
+// skip any whitespace, so other blanks must make a filter non-standard.
+const nonRfcBlanks: Array<[string, string]> = [
+  ["U+00A0", "\u00a0"],
+  ["U+2028", "\u2028"],
+  ["U+3000", "\u3000"],
+  ["U+FEFF", "\ufeff"]
+];
+
+const blankDoc = { a: [{ x: 1, s: "a\u00a0b", b: [1, 2] }, { x: 2 }] };
+
+function blankPlacements(blank: string): string[] {
+  return [
+    `$.a[?@${blank}.x==1]`,
+    `$.a[?@.x${blank}==1]`,
+    `$.a[?@.x==${blank}1]`,
+    `$.a[${blank}?@.x==1]`,
+    `$.a[?@.x==1${blank}]`,
+    `$.a[?(${blank}@.x==1)]`,
+    `$.a[?@.b[?@${blank}== 2]]`,
+    `$.a[?length(@.s)${blank}== 3]`
+  ];
+}
+
+test("filterMode 'rfc' refuses blanks that RFC 9535 does not allow", () => {
+  for (const [name, blank] of nonRfcBlanks) {
+    for (const query of blankPlacements(blank)) {
+      const label = `${name}: ${JSON.stringify(query)}`;
+      assertRefused(label, () => JSONPath({ path: query, json: blankDoc, filterMode: "rfc" }));
+      assertRefused(label, () => JSONPath({ path: query, json: blankDoc, filterMode: "rfc", ignoreEvalErrors: true }));
+    }
+  }
+});
+
+test("default options: a filter with such a blank is not standard and needs eval", () => {
+  for (const [name, blank] of nonRfcBlanks) {
+    assert.throws(() => JSONPath({ path: `$.a[?@${blank}.x==1]`, json: blankDoc }), /Evaluation is disabled/, name);
+  }
+});
+
+test("RFC 9535 blanks and blanks inside string literals stay standard", () => {
+  for (const blank of [" ", "\t", "\n", "\r"]) {
+    const query = `$.a[?${blank}@.x${blank}==${blank}1${blank}].x`;
+    assert.deepStrictEqual(JSONPath({ path: query, json: blankDoc, filterMode: "rfc" }), [1], JSON.stringify(blank));
+    assert.deepStrictEqual(JSONPath({ path: query, json: blankDoc }), [1], JSON.stringify(blank));
+  }
+  for (const [name, blank] of nonRfcBlanks) {
+    const query = `$.a[?@.s == 'a${blank}b' || @.s == "a${blank}b"].x`;
+    const expected = blank === "\u00a0" ? [1] : [];
+    assert.deepStrictEqual(JSONPath({ path: query, json: blankDoc, filterMode: "rfc" }), expected, name);
+    assert.deepStrictEqual(JSONPath({ path: query, json: blankDoc }), expected, name);
+  }
+});
+
+test("a non-RFC blank does not change what the match()/search() pattern check sees", () => {
+  // The path selects nothing, so only the check before evaluation can refuse it, as before.
+  for (const [name, blank] of nonRfcBlanks) {
+    for (const query of [`$.missing[?match(@.s,${blank}@.p)]`, `$.missing[?(@.x[?!search(@.a,${blank}@) && @])]`]) {
+      assert.throws(() => JSONPath({ path: query, json: {} }), /allowDynamicRegex/, `${name}: ${JSON.stringify(query)}`);
+      assert.throws(() => JSONPath({ path: query, json: {}, filterMode: "rfc" }), /allowDynamicRegex/, `${name} rfc`);
+    }
+  }
+});

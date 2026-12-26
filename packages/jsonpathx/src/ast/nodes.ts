@@ -57,6 +57,11 @@ export type FilterNode = {
   expression: string;
   /** Filter nesting level at which the expression starts (inside a filter's query); absent means 0. */
   depth?: number;
+  /**
+   * Set when the filter's brackets hold, outside string literals, a blank that RFC 9535
+   * does not allow (any whitespace but space, tab, line feed and carriage return).
+   */
+  nonRfcBlank?: boolean;
 };
 
 export type ScriptNode = {
