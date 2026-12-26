@@ -9,12 +9,16 @@
  * Limits: a pattern may be at most MAX_IREGEXP_PATTERN_LENGTH code points long, nest
  * groups at most MAX_IREGEXP_NESTING deep and compile to at most MAX_IREGEXP_STATES
  * states (counted repetitions such as `a{50}` are expanded), and the tested string may
- * be at most MAX_IREGEXP_INPUT UTF-16 code units long. A refused pattern or an over-long string
+ * be at most MAX_IREGEXP_INPUT UTF-16 code units long.
+ *
+ * Work budget: all match()/search() calls of one query share a budget counted in
+ * matcher steps (active states times characters read; a reused result costs nothing).
+ * When it is used up the query fails with a RegexLimitError. See withRegexBudget(). A refused pattern or an over-long string
  * makes the function return false.
  */
 
 export const MAX_IREGEXP_INPUT = 65536;
-export const MAX_IREGEXP_STATES = 1000;
+export const MAX_IREGEXP_STATES = 256;
 export const MAX_IREGEXP_PATTERN_LENGTH = 4096; // code points
 export const MAX_IREGEXP_NESTING = 64; // group depth
 
@@ -634,6 +638,47 @@ function workspaceFor(program: Program): Workspace {
   return workspace;
 }
 
+/** Default work budget per query, in matcher steps (roughly one second of matching). */
+export const DEFAULT_MAX_REGEX_STEPS = 80_000_000;
+
+export class RegexLimitError extends Error {
+  constructor(limit: number) {
+    super(
+      `Regex work limit exceeded: match() and search() used more than ${limit} steps in this query ` +
+        "(raise or disable the limit with the maxRegexSteps option)"
+    );
+    this.name = "RegexLimitError";
+  }
+}
+
+type Budget = { limit: number; remaining: number; exceeded: boolean };
+
+let activeBudget: Budget | null = null;
+
+/**
+ * Runs `evaluate` with a regex work budget of `maxSteps` steps (default
+ * DEFAULT_MAX_REGEX_STEPS; 0 or Infinity disables it). Throws RegexLimitError if the
+ * budget ran out, also when the error was caught inside the evaluation.
+ */
+export function withRegexBudget<T>(maxSteps: number | undefined, evaluate: () => T): T {
+  const limit = maxSteps ?? DEFAULT_MAX_REGEX_STEPS;
+  if (typeof limit !== "number" || Number.isNaN(limit) || limit < 0) {
+    throw new TypeError("maxRegexSteps must be a non-negative number, 0 or Infinity");
+  }
+  const budget: Budget | null = limit === 0 || limit === Number.POSITIVE_INFINITY ? null : { limit, remaining: limit, exceeded: false };
+  const previous = activeBudget;
+  activeBudget = budget;
+  try {
+    const result = evaluate();
+    if (budget !== null && budget.exceeded) {
+      throw new RegexLimitError(budget.limit);
+    }
+    return result;
+  } finally {
+    activeBudget = previous;
+  }
+}
+
 function run(program: Program, input: string, anchored: boolean): boolean {
   const { kind, out1, out2, predicates, start, usesCategories } = program;
   const workspace = workspaceFor(program);
@@ -642,6 +687,7 @@ function run(program: Program, input: string, anchored: boolean): boolean {
   let next = workspace.next;
   let generation = workspace.generation + 1;
   let matched = false;
+  const budget = activeBudget;
 
   // Adds `state` and every state reachable from it without consuming a character.
   const close = (list: Int32Array, count: number, state: number): number => {
@@ -689,6 +735,14 @@ function run(program: Program, input: string, anchored: boolean): boolean {
       if (low >= 0xdc00 && low <= 0xdfff) {
         codePoint = (codePoint - 0xd800) * 0x400 + (low - 0xdc00) + 0x10000;
         index += 1;
+      }
+    }
+    if (budget !== null) {
+      budget.remaining -= count + 1;
+      if (budget.remaining < 0) {
+        budget.exceeded = true;
+        workspace.generation = generation;
+        throw new RegexLimitError(budget.limit);
       }
     }
     const categoryOf = usesCategories && codePoint >= 128 ? categoryBit(codePoint) : 0;
@@ -765,6 +819,9 @@ function matchCompiled(compiled: Compiled, value: string, anchored: boolean): bo
   const known = memo.get(value);
   if (known !== undefined) {
     return known;
+  }
+  if (activeBudget !== null && activeBudget.exceeded) {
+    throw new RegexLimitError(activeBudget.limit);
   }
   const result = run(compiled.program, value, anchored);
   if (memoUnits + value.length > MAX_MEMO_UNITS) {

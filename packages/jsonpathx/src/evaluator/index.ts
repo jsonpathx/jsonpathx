@@ -7,6 +7,7 @@ import type { EvalContext } from "./context.js";
 import { buildPayload, type ResultPayload } from "../results/payload.js";
 import { JSONPathQuery } from "../core/query-instance.js";
 import { QueryCache, getGlobalCache, isGlobalCacheEnabled } from "../core/cache.js";
+import { withRegexBudget } from "../filter/iregexp.js";
 
 export type CallbackType = "value" | "property";
 
@@ -25,6 +26,8 @@ export type QueryOptions = EvalOptions & {
   callback?: CallbackFunction;
   enableCache?: boolean;
   maxParentChainDepth?: number;
+  /** Work budget for match()/search() in one query, in matcher steps; 0 or Infinity disables it. */
+  maxRegexSteps?: number;
   parent?: unknown;
   parentProperty?: string | number;
   filterMode?: FilterMode;
@@ -120,6 +123,10 @@ function attachParentChains(
 }
 
 export function JSONPath(options: JSONPathOptions): unknown {
+  return withRegexBudget(options.maxRegexSteps, () => runJSONPath(options));
+}
+
+function runJSONPath(options: JSONPathOptions): unknown {
   const resultType = options.resultType ?? "value";
   const compiled = getCompiled(options.path);
   if (resultType === "value" && !options.callback) {
