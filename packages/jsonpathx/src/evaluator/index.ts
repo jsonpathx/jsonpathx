@@ -8,6 +8,7 @@ import { buildPayload, type ResultPayload } from "../results/payload.js";
 import { JSONPathQuery } from "../core/query-instance.js";
 import { QueryCache, getGlobalCache, isGlobalCacheEnabled } from "../core/cache.js";
 import { assertLiteralRegexPatterns } from "./regex-policy.js";
+import { withRegexMemo } from "../filter/iregexp.js";
 
 export type CallbackType = "value" | "property";
 
@@ -129,7 +130,7 @@ function attachParentChains(
 
 export function JSONPath(options: JSONPathOptions): unknown {
   assertLiteralRegexPatterns(options.path, options);
-  return runJSONPath(options);
+  return withRegexMemo(() => runJSONPath(options));
 }
 
 function runJSONPath(options: JSONPathOptions): unknown {

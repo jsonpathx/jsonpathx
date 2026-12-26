@@ -23,7 +23,6 @@ export const MAX_IREGEXP_NESTING = 64; // group depth
 
 const MAX_CACHE_ENTRIES = 1000;
 const MAX_CACHE_PATTERN_UNITS = 1 << 20; // total UTF-16 code units of cached patterns
-const MAX_MEMO_UNITS = 1 << 20; // total UTF-16 code units of memoized strings
 
 class IRegexpError extends Error {}
 
@@ -747,18 +746,31 @@ function run(program: Program, input: string, anchored: boolean): boolean {
 // ---------------------------------------------------------------------------
 // Public helpers
 
-type Compiled = {
-  program: Program;
-  source: string;
-  // Results already computed for a string, so the same pattern and string (for example
-  // one root value tested from every item of a filter) is matched once.
-  memo: [Map<string, boolean>, Map<string, boolean>]; // [search, match]
-};
+type Compiled = { program: Program; source: string };
 
 const cache = new Map<string, Compiled | null>();
 let cachedPatternUnits = 0;
-const memoized = new Set<Compiled>();
-let memoUnits = 0;
+
+// Results of one query: pattern -> [search results, match results] by string. The same
+// pattern and string (one root value tested from every item, or a string revisited by
+// nested descendant filters) is matched once per query. The memo belongs to the query
+// and is dropped when it ends, so it holds only strings the query already holds.
+type QueryMemo = Map<string, [Map<string, boolean>, Map<string, boolean>]>;
+
+let activeMemo: QueryMemo | null = null;
+
+/** Runs `evaluate` with a result memo for match()/search(); nested calls share it. */
+export function withRegexMemo<T>(evaluate: () => T): T {
+  if (activeMemo !== null) {
+    return evaluate();
+  }
+  activeMemo = new Map();
+  try {
+    return evaluate();
+  } finally {
+    activeMemo = null;
+  }
+}
 
 function compile(pattern: string): Compiled | null {
   const cached = cache.get(pattern);
@@ -770,7 +782,7 @@ function compile(pattern: string): Compiled | null {
   if (pattern.length <= MAX_IREGEXP_PATTERN_LENGTH * 2) {
     try {
       const parsed = new IRegexpParser(pattern).parse();
-      compiled = { program: compileProgram(parsed.node), source: parsed.source, memo: [new Map(), new Map()] };
+      compiled = { program: compileProgram(parsed.node), source: parsed.source };
     } catch (error) {
       if (!(error instanceof IRegexpError)) {
         throw error;
@@ -788,24 +800,22 @@ function compile(pattern: string): Compiled | null {
   return compiled;
 }
 
-function matchCompiled(compiled: Compiled, value: string, anchored: boolean): boolean {
-  const memo = compiled.memo[anchored ? 1 : 0];
+function matchCompiled(pattern: string, compiled: Compiled, value: string, anchored: boolean): boolean {
+  if (activeMemo === null) {
+    return run(compiled.program, value, anchored);
+  }
+  let entry = activeMemo.get(pattern);
+  if (!entry) {
+    entry = [new Map(), new Map()];
+    activeMemo.set(pattern, entry);
+  }
+  const memo = entry[anchored ? 1 : 0];
   const known = memo.get(value);
   if (known !== undefined) {
     return known;
   }
   const result = run(compiled.program, value, anchored);
-  if (memoUnits + value.length > MAX_MEMO_UNITS) {
-    for (const entry of memoized) {
-      entry.memo[0].clear();
-      entry.memo[1].clear();
-    }
-    memoized.clear();
-    memoUnits = 0;
-  }
   memo.set(value, result);
-  memoized.add(compiled);
-  memoUnits += value.length + 1;
   return result;
 }
 
@@ -829,7 +839,7 @@ export function iregexpMatch(value: unknown, pattern: unknown): boolean {
     return false;
   }
   const compiled = compile(pattern);
-  return compiled !== null && matchCompiled(compiled, value, true);
+  return compiled !== null && matchCompiled(pattern, compiled, value, true);
 }
 
 /** RFC 9535 search(): some substring matches the pattern. */
@@ -838,5 +848,5 @@ export function iregexpSearch(value: unknown, pattern: unknown): boolean {
     return false;
   }
   const compiled = compile(pattern);
-  return compiled !== null && matchCompiled(compiled, value, false);
+  return compiled !== null && matchCompiled(pattern, compiled, value, false);
 }

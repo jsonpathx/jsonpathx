@@ -208,3 +208,17 @@ test("regex policy: literal patterns, sandbox functions and the option", () => {
   const sandbox = { match: (s: string, p: string) => s.startsWith(p) };
   assert.deepStrictEqual(JSONPath({ path: "$.items[?(match(@.s, @.p))].s", json, eval: "safe", sandbox }), ["xyz"]);
 });
+
+test("regex memo: nested descendant filters revisiting strings give correct results", () => {
+  let node: Record<string, unknown> = { s: "xxb" };
+  for (let i = 0; i < 6; i += 1) {
+    node = { s: i % 2 ? "aab" : "aaa", next: node };
+  }
+  const path = "$..[?count(@..[?search(@, 'a+b')]) > 0]";
+  const first = JSONPath({ path, json: node, filterMode: "rfc", resultType: "path" }) as string[];
+  const again = JSONPath({ path, json: node, filterMode: "rfc", resultType: "path" }) as string[];
+  assert.deepStrictEqual(first, again);
+  assert.ok(first.length > 0);
+  const none = JSONPath({ path: "$..[?count(@..[?search(@, 'zz')]) > 0]", json: node, filterMode: "rfc" }) as unknown[];
+  assert.equal(none.length, 0);
+});
