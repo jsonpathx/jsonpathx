@@ -242,3 +242,19 @@ test("a non-RFC blank does not change what the match()/search() pattern check se
     }
   }
 });
+
+test("maxWork: the refusal comes before evaluation and costs no work", () => {
+  // A wide document and the smallest budget: a filter that ran would end in a limit error.
+  const wide = { a: Array.from({ length: 2000 }, (_, i) => ({ x: i, b: [i, i + 1] })) };
+  assert.throws(
+    () => JSONPath({ path: "$.a[?@.b[?@ > 0]]", json: wide, filterMode: "rfc", maxWork: 1 }),
+    (error: unknown) => error instanceof Error && error.name === "JSONPathLimitError"
+  );
+  for (const query of ["$.a[?@.b[?@path]]", "$.a[?@\u00a0.x == 1]", "$.a[?@.b[?@.x ? 1 : 0]]"]) {
+    for (const ignoreEvalErrors of [false, true]) {
+      assertRefused(`${JSON.stringify(query)} ignore=${ignoreEvalErrors}`, () =>
+        JSONPath({ path: query, json: wide, filterMode: "rfc", maxWork: 1, ignoreEvalErrors })
+      );
+    }
+  }
+});
