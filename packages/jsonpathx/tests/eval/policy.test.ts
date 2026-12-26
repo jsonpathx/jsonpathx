@@ -12,9 +12,11 @@ const fixture = {
 };
 
 test("eval disabled by default", () => {
-  assert.throws(() => JSONPath({ path: "$..book[?(@.price < 10)]", json: fixture }), {
+  // JavaScript-style filters need eval; standard RFC 9535 filters run without it.
+  assert.throws(() => JSONPath({ path: "$..book[?(@.price < 10 && @path)]", json: fixture }), {
     message: /eval/i
   });
+  assert.deepStrictEqual(JSONPath({ path: "$..book[?(@.price < 10)].author", json: fixture }), ["Nigel"]);
 });
 
 test("preventEval overrides", () => {

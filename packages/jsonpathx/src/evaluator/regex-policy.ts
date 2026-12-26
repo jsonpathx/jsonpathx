@@ -7,7 +7,7 @@
 import type { FilterNode, PathNode, ScriptNode } from "../ast/index.js";
 import { parsePath } from "../parser/index.js";
 import { ParseError } from "../parser/errors.js";
-import { parsedFilter } from "../filter/rfc.js";
+import { parsedFilter, standardFilter, usesStandardFallback } from "../filter/rfc.js";
 import { parseSafeExpression } from "../eval/safe.js";
 import type { EvalOptions } from "./evaluate.js";
 import { BoundedCache, QUERY_CACHE_ENTRIES, QUERY_CACHE_KEY_UNITS } from "../core/bounded-cache.js";
@@ -15,7 +15,11 @@ import { BoundedCache, QUERY_CACHE_ENTRIES, QUERY_CACHE_KEY_UNITS } from "../cor
 const regexFunctions = new Set(["match", "search"]);
 const checked = new BoundedCache<boolean>("regex policy", QUERY_CACHE_ENTRIES, QUERY_CACHE_KEY_UNITS);
 
-type Mode = { rfc: boolean; safe: boolean; shadowed: Set<string> };
+/**
+ * rfc: filters are read as RFC 9535 filters. standardOnly: only the standard ones are
+ * (eval is off and filterMode is the default), the others are refused when they run.
+ */
+type Mode = { rfc: boolean; standardOnly: boolean; safe: boolean; shadowed: Set<string> };
 
 type AnyNode = { type?: unknown; [key: string]: unknown };
 
@@ -79,7 +83,8 @@ function expressionIsLiteralOnly(segment: FilterNode | ScriptNode, rfcFilter: bo
   try {
     if (rfcFilter && segment.type === "Filter") {
       // Parsed at the filter's own nesting level, once for the query and all its levels.
-      return rfcExpressionIsLiteralOnly(parsedFilter(segment), mode);
+      const expr = mode.standardOnly ? standardFilter(segment) : parsedFilter(segment);
+      return expr === null || rfcExpressionIsLiteralOnly(expr, mode);
     }
     if (mode.safe) {
       return safeExpressionIsLiteralOnly(parseSafeExpression(source).root, mode.shadowed);
@@ -120,19 +125,21 @@ export function assertLiteralRegexPatterns(
   if (options.allowDynamicRegex === true) {
     return;
   }
-  const rfc = options.filterMode === "rfc";
+  // Filters that run as RFC 9535 filters with eval off follow the rules of filterMode 'rfc'.
+  const standardOnly = options.filterMode !== "rfc" && usesStandardFallback(options);
+  const rfc = options.filterMode === "rfc" || standardOnly;
   const safe = options.eval === "safe" && !options.preventEval;
   if (!rfc && !safe) {
     return;
   }
+  if (!path.includes("(") || (!path.includes("match") && !path.includes("search"))) {
+    // Neither function is called, so there is nothing to check (and nothing to parse).
+    return;
+  }
   const sandbox = options.sandbox ?? {};
   const shadowed = new Set([...regexFunctions].filter((name) => safe && Object.prototype.hasOwnProperty.call(sandbox, name)));
-  const key = `${rfc ? 1 : 0}${safe ? 1 : 0}${[...shadowed].join(",")}|${path}`;
+  const key = `${rfc ? 1 : 0}${standardOnly ? 1 : 0}${safe ? 1 : 0}${[...shadowed].join(",")}|${path}`;
   let ok = checked.get(key);
-  if (ok === undefined && !path.includes("match") && !path.includes("search")) {
-    // Neither function is named, so there is nothing to check (and nothing to parse).
-    ok = true;
-  }
   if (ok === undefined) {
     let ast: PathNode | null = null;
     try {
@@ -140,7 +147,7 @@ export function assertLiteralRegexPatterns(
     } catch {
       ast = null;
     }
-    ok = ast === null || pathIsLiteralOnly(ast, { rfc, safe, shadowed });
+    ok = ast === null || pathIsLiteralOnly(ast, { rfc, standardOnly, safe, shadowed });
     checked.set(key, ok);
   }
   if (!ok) {

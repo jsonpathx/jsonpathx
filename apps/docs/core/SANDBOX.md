@@ -6,9 +6,9 @@ Filter expressions (`[?(...)]`) and script expressions (`[(...)]`) are evaluated
 
 | `eval` | Behaviour |
 |--------|-----------|
-| `false` (default) | Filters and scripts that need evaluation throw `Evaluation is disabled`. RFC 9535 filters with `filterMode: 'rfc'` do not need evaluation. |
+| `false` (default) | Standard RFC 9535 filters run without evaluation, as with `filterMode: 'rfc'` (since 0.5.0). JavaScript-style filters and scripts throw `Evaluation is disabled`. Nothing is compiled to JavaScript, so this mode works under a strict Content Security Policy. |
 | `'safe'` | Expressions are parsed with the restricted grammar below and run by an interpreter. Nothing is compiled to JavaScript. Use this mode when paths may come from users. |
-| `'native'` | Expressions run as JavaScript (`new Function`). **This mode is not sandboxed**: an expression can do anything JavaScript can. Use it only for paths you write yourself. |
+| `'native'` | Expressions run as JavaScript (`new Function`). **This mode is not sandboxed**: an expression can do anything JavaScript can. Use it only for paths you write yourself. Apps with a strict Content Security Policy (no `'unsafe-eval'`) must not use it. |
 
 The `sandbox` option gives safe expressions access to your own values and functions:
 
@@ -83,7 +83,7 @@ type Sandbox = Record<string, unknown>;
 
 ### `eval`
 
-- `false`: no evaluation (default)
+- `false`: no evaluation (default); standard RFC 9535 filters still run, as with `filterMode: 'rfc'`
 - `'safe'`: restricted grammar, interpreted (see above)
 - `'native'`: JavaScript, not sandboxed; trusted paths only
 
