@@ -7,7 +7,7 @@
 import type { FilterNode, PathNode, ScriptNode } from "../ast/index.js";
 import { parsePath } from "../parser/index.js";
 import { ParseError } from "../parser/errors.js";
-import { parsedFilter, standardFilter, usesStandardFallback } from "../filter/rfc.js";
+import { parsedFilter, standardFilterSyntax, usesStandardFallback } from "../filter/rfc.js";
 import { parseSafeExpression } from "../eval/safe.js";
 import type { EvalOptions } from "./evaluate.js";
 import { BoundedCache, QUERY_CACHE_ENTRIES, QUERY_CACHE_KEY_UNITS } from "../core/bounded-cache.js";
@@ -83,7 +83,9 @@ function expressionIsLiteralOnly(segment: FilterNode | ScriptNode, rfcFilter: bo
   try {
     if (rfcFilter && segment.type === "Filter") {
       // Parsed at the filter's own nesting level, once for the query and all its levels.
-      const expr = mode.standardOnly ? standardFilter(segment) : parsedFilter(segment);
+      // A blank RFC 9535 does not allow makes a filter non-standard, but its pattern is
+      // checked here as before, so such a query is still refused before it runs.
+      const expr = mode.standardOnly ? standardFilterSyntax(segment) : parsedFilter(segment);
       return expr === null || rfcExpressionIsLiteralOnly(expr, mode);
     }
     if (mode.safe) {

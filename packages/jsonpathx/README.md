@@ -107,9 +107,11 @@ await JSONPath.query('$.store.book[?@.price < 10].title', data);
 await JSONPath.query("$.store.book[?match(@.title, 'M.*')]", data);
 ```
 
+In a standard filter `@.title.length` is the member named `length`, as in RFC 9535, not the length of the title: write `length(@.title)`, or use `eval: 'safe'` for JavaScript semantics.
+
 JavaScript-style filters (`@.title.startsWith('M')`, `===`, `@path`, `@parent`, `@property`, `@root`, sandbox names) and scripts (`[(@.length-1)]`) need the `eval` option and otherwise throw `Evaluation is disabled`:
 
-- `filterMode: 'rfc'` reads every filter as an RFC 9535 filter (no `eval` needed).
+- `filterMode: 'rfc'` reads every filter as an RFC 9535 filter (no `eval` needed). It takes only RFC 9535 syntax inside filters: since 0.5.0 a filter that uses `@path`, `@parent`, `@property`, `@parentProperty`, `@root`, `$name`, `^`, `~`, type selectors, backtick names or scripts throws a `ParseError` ("not RFC 9535 filter syntax") when it is reached, also with `ignoreEvalErrors`, instead of being read as a member name such as `@.path`. Extensions outside filters, such as `$.a[0]^`, are unchanged.
 - `eval: 'safe'` runs JavaScript-style expressions with a restricted interpreter; use it when paths may come from users.
 - `eval: 'native'` runs them as JavaScript (`new Function`). It is not sandboxed: use it only for paths you write yourself. Apps with a strict Content Security Policy (no `'unsafe-eval'`) must not use `eval: 'native'`; the default and `'safe'` modes never generate code.
 

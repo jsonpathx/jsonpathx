@@ -415,12 +415,13 @@ test("filter nesting: groups, !, calls and @/$ queries count the same at any lev
   assertNestingRefused(mixedNesting(70), [{ a: 1 }], "mixed 70");
   // A bracketed selector is not a level: the outermost filter, 64 nested ones and ['a'].
   assert.doesNotThrow(() => rfc(`$${"[?@".repeat(65)}['a']${"]".repeat(65)}`));
-  // Function arguments: a filter inside length() or match() is one more level.
+  // Function arguments: a filter inside count() or match() is one more level. (count(),
+  // not length(): RFC 9535 allows only singular queries in length(), and this one is not.)
   const inArgs = (levels: number, call: (inner: string) => string) =>
     `$[?${"@[?".repeat(levels)}${call("@[?@.a]")}${"]".repeat(levels)}]`;
-  const length = (inner: string) => `length(${inner}.b) == 1`;
+  const count = (inner: string) => `count(${inner}.b) == 1`;
   const match = (inner: string) => `match(${inner}.b, 'x')`;
-  for (const call of [length, match]) {
+  for (const call of [count, match]) {
     // The queries, the call and its query: levels + 2.
     assert.doesNotThrow(() => rfc(inArgs(62, call)));
     assertNestingRefused(inArgs(63, call), [{ a: 1 }], `call ${call.name}`);

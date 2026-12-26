@@ -1,5 +1,6 @@
-import type { FilterNode, PathNode, RecursiveNode, ScriptNode, SegmentNode, SelectorNode, TypeSelectorNode } from "../ast/index.js";
+import type { FilterNode, PathNode, PathRootNode, RecursiveNode, ScriptNode, SegmentNode, SelectorNode, TypeSelectorNode } from "../ast/index.js";
 import { parsePath } from "../parser/index.js";
+import { splitsOnlyAtSelectorLists } from "../parser/normalize.js";
 import { ParseError } from "../parser/errors.js";
 import type { EvalContext } from "../evaluator/context.js";
 import {
@@ -811,9 +812,20 @@ const standardFilterCache = new WeakMap<FilterNode, FilterExpression | null>();
  * which accepts `@path`, `@parent`, `@property`, `@root` and `$name` as `@.path` and
  * so on. Those names mean something else in JavaScript-style filters, so a query must
  * start with `@` or `$` followed by `.`, `[` or nothing, and contain only standard
- * segments; filters inside it are checked the same way.
+ * segments; filters inside it are checked the same way. A filter whose brackets hold a
+ * blank other than space, tab, line feed or carriage return (outside strings) is not
+ * standard either: the parsers skip any whitespace.
  */
 export function standardFilter(segment: FilterNode): FilterExpression | null {
+  return segment.nonRfcBlank ? null : standardFilterSyntax(segment);
+}
+
+/**
+ * standardFilter without the blank rule: the parsed expression when the filter's syntax
+ * and queries are standard, whatever blanks separate its tokens. The match()/search()
+ * pattern check reads filters with it, so a blank does not change what that check sees.
+ */
+export function standardFilterSyntax(segment: FilterNode): FilterExpression | null {
   const cached = standardFilterCache.get(segment);
   if (cached !== undefined) {
     return cached;
@@ -827,6 +839,34 @@ export function standardFilter(segment: FilterNode): FilterExpression | null {
   }
   standardFilterCache.set(segment, result);
   return result;
+}
+
+/** Longest part of a filter's text quoted in the error of notStandardFilterError. */
+const QUOTED_FILTER_LENGTH = 80;
+
+/**
+ * The error filterMode 'rfc' throws for a filter that standardFilter refuses: one that
+ * does not parse, or that uses a jsonpath-plus extension (`@path`, `@parent`,
+ * `@property`, `@parentProperty`, `@root`, `$name`, `^`, `~`, type selectors, backtick
+ * names, scripts). It is a syntax error, so ignoreEvalErrors does not hide it. For a
+ * filter that does not parse, the parser's reason and position are kept.
+ */
+export function notStandardFilterError(segment: FilterNode): ParseError {
+  const text =
+    segment.expression.length > QUOTED_FILTER_LENGTH
+      ? `${segment.expression.slice(0, QUOTED_FILTER_LENGTH)}...`
+      : segment.expression;
+  const message = `Filter ${JSON.stringify(text)} is not RFC 9535 filter syntax, which filterMode 'rfc' requires`;
+  try {
+    parsedFilter(segment);
+  } catch (error) {
+    if (error instanceof ParseError) {
+      return new ParseError(`${message}: ${error.message.replace(/ \(at \d+\)$/, "")}`, error.index);
+    }
+    throw error;
+  }
+  // The filter as a whole is refused; there is no position to give.
+  return new ParseError(message, 0, false);
 }
 
 function isStandardExpression(expr: FilterExpression): boolean {
@@ -849,9 +889,16 @@ function isStandardQuery(source: string, ast: PathNode): boolean {
   if (next !== undefined && next !== "." && next !== "[") {
     return false;
   }
-  if (ast.type !== "Path") {
-    return false;
+  if (ast.type === "UnionPath") {
+    // The path parser reads a selector list that holds a filter (`@.b[?@.x, ?@.y]`) as
+    // one path per selector, as it does at the top level; such a list is standard when
+    // each of those paths is. Unions from grouping or `|` are jsonpath-plus forms.
+    return splitsOnlyAtSelectorLists(source) && ast.paths.every((path) => isStandardSegments(path));
   }
+  return isStandardSegments(ast);
+}
+
+function isStandardSegments(ast: PathRootNode): boolean {
   for (const segment of ast.segments) {
     switch (segment.type) {
       case "Root":
@@ -864,8 +911,9 @@ function isStandardQuery(source: string, ast: PathNode): boolean {
         }
         continue;
       case "Filter":
-        // Nesting is bounded: parsedFilter refuses filters past MAX_FILTER_NESTING.
-        if (standardFilter(segment) === null) {
+        // Nesting is bounded: parsedFilter refuses filters past MAX_FILTER_NESTING. Blanks
+        // are not checked here: the text of the outermost filter holds this one's.
+        if (standardFilterSyntax(segment) === null) {
           return false;
         }
         continue;

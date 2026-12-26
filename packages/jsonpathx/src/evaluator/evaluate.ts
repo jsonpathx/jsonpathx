@@ -12,9 +12,11 @@ export type EvalOptions = EvalPolicy & {
    */
   maxDepth?: number;
   /**
-   * How many nodes queries inside filter expressions and function arguments may visit in
-   * one query call, counted over all of them. More throw a JSONPathLimitError. Selectors
-   * of the query itself are not counted. A positive integer or Infinity; default 8,000,000.
+   * How many units of work filters may do in one query call, counted over all of them:
+   * each node a query inside a filter expression or function argument produces counts two
+   * units, and comparisons and functions count by the size of the values. More throw a
+   * JSONPathLimitError. Selectors of the query itself are not counted. A positive integer
+   * or Infinity; default 8,000,000 (at most about four million nodes).
    */
   maxWork?: number;
 };

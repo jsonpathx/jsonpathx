@@ -18,7 +18,7 @@ export type EvalPolicy = {
 export const EVAL_DISABLED_MESSAGE =
   "Evaluation is disabled (eval: false): this expression is not a standard RFC 9535 filter. " +
   "Set eval to 'safe' (or 'native' for trusted paths only) to run it, or write it as a " +
-  "standard filter, which runs without eval; filterMode 'rfc' reads every filter as one.";
+  "standard filter, which runs without eval; filterMode 'rfc' takes only standard filters.";
 
 type NativeFunction = { fn: Function; usesPath: boolean };
 

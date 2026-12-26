@@ -414,8 +414,9 @@ interface QueryOptions {
   // deeper documents throw a JSONPathLimitError; Infinity turns the limit off)
   maxDepth?: number;
 
-  // Nodes queries inside filters may visit in one query call (default 8,000,000;
-  // more throw a JSONPathLimitError; Infinity turns the limit off)
+  // Units of work filters may do in one query call: each node a query inside a
+  // filter produces counts 2, comparisons and functions count by size (default
+  // 8,000,000, about 4M nodes; more throw a JSONPathLimitError; Infinity turns it off)
   maxWork?: number;
 
   // Allow match()/search() patterns that are not string literals in the query
