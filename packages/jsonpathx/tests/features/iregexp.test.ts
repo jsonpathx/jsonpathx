@@ -1,10 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { JSONPath, querySync } from "../../src/index.js";
+import { JSONPath, querySync, streamArray } from "../../src/index.js";
 import { isAcceptedIRegexp, translateIRegexp } from "../../src/filter/iregexp.js";
 
 function rfcMatch(pattern: string, value: string, fn: "match" | "search" = "match") {
-  const result = JSONPath({ path: `$[?${fn}(@.s, @.p)]`, json: [{ s: value, p: pattern }], filterMode: "rfc" });
+  const result = JSONPath({ path: `$[?${fn}(@.s, @.p)]`, json: [{ s: value, p: pattern }], filterMode: "rfc", allowDynamicRegex: true });
   return (result as unknown[]).length === 1;
 }
 
@@ -117,7 +117,7 @@ test("I-Regexp: the tested string is capped at 65536 code units", () => {
 
 test("I-Regexp: patterns from the document follow the same rules", () => {
   const json = [{ s: "aaaa", p: "(?=a)a+" }, { s: "aaaa", p: "a+" }];
-  assert.deepStrictEqual(JSONPath({ path: "$[?match(@.s, @.p)].p", json, filterMode: "rfc" }), ["a+"]);
+  assert.deepStrictEqual(JSONPath({ path: "$[?match(@.s, @.p)].p", json, filterMode: "rfc", allowDynamicRegex: true }), ["a+"]);
 });
 
 test("I-Regexp: patterns longer than 4096 code points are refused", () => {
@@ -154,59 +154,57 @@ test("I-Regexp: large classes and category sets", () => {
 test("I-Regexp: one string tested from many items gives the same results", () => {
   const s = "é".repeat(5000) + "x";
   const json = { s, items: Array.from({ length: 50 }, (_, i) => ({ p: i % 2 ? "\\p{L}+x" : "\\p{L}+y" })) };
-  const result = JSONPath({ path: "$.items[?match($.s, @.p)].p", json, filterMode: "rfc" }) as string[];
+  const result = JSONPath({ path: "$.items[?match($.s, @.p)].p", json, filterMode: "rfc", allowDynamicRegex: true }) as string[];
   assert.equal(result.length, 25);
   assert.ok(result.every((p) => p === "\\p{L}+x"));
 });
 
-// Results are reused across queries, so each test uses patterns of its own (tag).
-function budgetDoc(items: number, distinct: boolean, tag: string) {
-  return {
-    s: "a".repeat(2000),
-    items: Array.from({ length: items }, (_, i) => ({ p: distinct ? `a{200}${tag}${i}` : `a{200}${tag}` }))
-  };
-}
+const refusedPattern = { name: "ParseError", message: /allowDynamicRegex/ };
 
-test("regex budget: a query with many costly distinct patterns stops with a limit error", () => {
-  const json = budgetDoc(10000, true, "b");
-  for (const extra of [{}, { ignoreEvalErrors: true }]) {
-    assert.throws(
-      () => JSONPath({ path: "$.items[?search($.s, @.p)]", json, filterMode: "rfc", ...extra }),
-      { name: "RegexLimitError", message: /maxRegexSteps/ }
-    );
+test("regex policy: patterns that are not literals are refused by default", () => {
+  const json = { s: "abc", p: "a.c", items: [{ s: "abc", p: "a.c" }] };
+  const rfc = { filterMode: "rfc" as const };
+  for (const path of [
+    "$.items[?match(@.s, @.p)]",
+    "$.items[?search(@.s, $.p)]",
+    "$.items[?match(@.s, value(@.p))]",
+    "$[?count(@[?search(@.s, @.p)]) > 0]",
+    "$.items[?@.s == 'x' || match(@.s, @.p)]"
+  ]) {
+    assert.throws(() => JSONPath({ path, json, ...rfc }), refusedPattern, path);
+    assert.throws(() => querySync(path, json, { ...rfc, enableCache: false }), refusedPattern, path);
+    assert.doesNotThrow(() => JSONPath({ path, json, ...rfc, allowDynamicRegex: true }), path);
   }
-  assert.throws(
-    () => JSONPath({ path: "$.items[?(search(@root.s, @.p))]", json, eval: "safe", ignoreEvalErrors: true }),
-    { name: "RegexLimitError" }
-  );
-});
-
-test("regex budget: the option lowers, raises or disables it", () => {
-  const path = "$.items[?search($.s, @.p)]";
-  const run = (tag: string, extra: Record<string, unknown>) =>
-    JSONPath({ path, json: budgetDoc(20, true, tag), filterMode: "rfc", ...extra }) as unknown[];
-  assert.equal(run("c", {}).length, 0);
-  assert.throws(() => run("d", { maxRegexSteps: 10000 }), { name: "RegexLimitError" });
-  assert.equal(run("e", { maxRegexSteps: 10000000 }).length, 0);
-  assert.equal(run("f", { maxRegexSteps: Infinity }).length, 0);
-  assert.equal(run("g", { maxRegexSteps: 0 }).length, 0);
-  assert.throws(
-    () => querySync(path, budgetDoc(20, true, "h"), { filterMode: "rfc", enableCache: false, maxRegexSteps: 10000 }),
-    { name: "RegexLimitError" }
-  );
-  assert.throws(() => run("i", { maxRegexSteps: -1 }), TypeError);
-});
-
-test("regex budget: a reused result costs nothing", () => {
-  // One search of a 2000-character string with a{200}b costs about 400,000 steps.
-  const path = "$.items[?search($.s, @.p)]";
-  assert.equal((JSONPath({ path, json: budgetDoc(1000, false, "j"), filterMode: "rfc", maxRegexSteps: 600000 }) as unknown[]).length, 0);
-  assert.throws(() => JSONPath({ path, json: budgetDoc(2, true, "k"), filterMode: "rfc", maxRegexSteps: 600000 }), { name: "RegexLimitError" });
-});
-
-test("regex budget: each query has its own budget", () => {
-  for (let i = 0; i < 5; i += 1) {
-    const json = budgetDoc(1, false, `m${i}`);
-    assert.equal((JSONPath({ path: "$.items[?search($.s, @.p)]", json, filterMode: "rfc", maxRegexSteps: 600000 }) as unknown[]).length, 0);
+  for (const extra of [{}, { filterMode: "xpath" as const }]) {
+    assert.throws(() => JSONPath({ path: "$.items[?(match(@.s, @.p))]", json, eval: "safe", ...extra }), refusedPattern);
+    assert.throws(() => JSONPath({ path: "$.items[?(search(@.s, '' + @.p))]", json, eval: "safe", ...extra }), refusedPattern);
   }
+  assert.throws(() => JSONPath({ path: "$.items[(match(@[0].s, @[0].p) ? 0 : 1)]", json, eval: "safe" }), refusedPattern);
+});
+
+test("regex policy: the refusal comes before any item is evaluated", async () => {
+  const seen: unknown[] = [];
+  const json = { items: [{ s: "a", p: "a" }, { s: "b", p: "a" }] };
+  assert.throws(
+    () => JSONPath({ path: "$.items[?match(@.s, @.p)]", json, filterMode: "rfc", ignoreEvalErrors: true, callback: (v) => seen.push(v) }),
+    refusedPattern
+  );
+  assert.throws(() => JSONPath({ path: "$.missing[?match(@.s, @.p)]", json, filterMode: "rfc" }), refusedPattern);
+  assert.deepStrictEqual(seen, []);
+  await assert.rejects(async () => {
+    for await (const entry of streamArray([{ s: "a", p: "a" }], "$[?match(@.s, @.p)]", { filterMode: "rfc" })) {
+      seen.push(entry);
+    }
+  }, refusedPattern);
+  assert.deepStrictEqual(seen, []);
+});
+
+test("regex policy: literal patterns, sandbox functions and the option", () => {
+  const json = { items: [{ s: "abc", p: "a.c" }, { s: "xyz", p: "x" }] };
+  assert.deepStrictEqual(JSONPath({ path: "$.items[?match(@.s, 'a.c')].s", json, filterMode: "rfc" }), ["abc"]);
+  assert.deepStrictEqual(JSONPath({ path: "$.items[?(search(@.s, 'y'))].s", json, eval: "safe" }), ["xyz"]);
+  assert.deepStrictEqual(JSONPath({ path: "$.items[?match(@.s, @.p)].s", json, filterMode: "rfc", allowDynamicRegex: true }), ["abc"]);
+  assert.deepStrictEqual(JSONPath({ path: "$.items[?(match(@.s, @.p))].s", json, eval: "safe", allowDynamicRegex: true }), ["abc"]);
+  const sandbox = { match: (s: string, p: string) => s.startsWith(p) };
+  assert.deepStrictEqual(JSONPath({ path: "$.items[?(match(@.s, @.p))].s", json, eval: "safe", sandbox }), ["xyz"]);
 });

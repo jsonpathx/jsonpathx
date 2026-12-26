@@ -410,9 +410,9 @@ interface QueryOptions {
   // Max depth for parent chain tracking
   maxParentChainDepth?: number;
 
-  // Work budget for match()/search() in one query, in matcher steps
-  // (default 80,000,000; 0 or Infinity disables it)
-  maxRegexSteps?: number;
+  // Allow match()/search() patterns that are not string literals in the query
+  // (default false; unsafe for untrusted documents)
+  allowDynamicRegex?: boolean;
 
   // Enable caching for this query
   enableCache?: boolean;

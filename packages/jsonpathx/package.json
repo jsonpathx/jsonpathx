@@ -28,7 +28,7 @@
     "build:umd": "node scripts/build-umd.mjs",
     "build": "npm run build:tsc && npm run build:umd",
     "prepare": "npm run build",
-    "test": "node --test --import tsx tests/**/*.test.ts",
+    "test": "node --test --import tsx \"tests/**/*.test.ts\"",
     "size": "node scripts/size.mjs"
   },
   "engines": {

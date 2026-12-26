@@ -44,6 +44,16 @@ function matchesAnyPaired(
   return false;
 }
 
+// Documented deviation: match() and search() refuse patterns that are not string
+// literals in the query unless allowDynamicRegex is set. These cases read the pattern
+// from the document; they must be refused by default and pass with the option.
+const dynamicRegexCases = new Set([
+  "functions, match, regex from the document",
+  "functions, match, arg is a function expression",
+  "functions, search, regex from the document",
+  "functions, search, arg is a function expression"
+]);
+
 test("RFC 9535 compliance test suite (filtered)", async () => {
   const raw = await readFile(ctsPath, "utf8");
   const cts = JSON.parse(raw) as CtsFile;
@@ -84,20 +94,35 @@ test("RFC 9535 compliance test suite (filtered)", async () => {
       continue;
     }
 
+    const dynamic = dynamicRegexCases.has(entry.name);
+    if (dynamic) {
+      let refused = false;
+      try {
+        JSONPath({ path: entry.selector, json: entry.document, resultType: "value", wrap: true, filterMode: "rfc" });
+      } catch (error) {
+        refused = error instanceof Error && /allowDynamicRegex/.test(error.message);
+      }
+      if (!refused) {
+        failures.push({ name: entry.name, message: "expected the pattern to be refused by default" });
+      }
+    }
+
     try {
       const values = JSONPath({
         path: entry.selector,
         json: entry.document,
         resultType: "value",
         wrap: true,
-        filterMode: "rfc"
+        filterMode: "rfc",
+        allowDynamicRegex: dynamic
       }) as unknown[];
       const paths = JSONPath({
         path: entry.selector,
         json: entry.document,
         resultType: "path",
         wrap: true,
-        filterMode: "rfc"
+        filterMode: "rfc",
+        allowDynamicRegex: dynamic
       }) as string[];
 
       if (entry.results && entry.results_paths) {

@@ -62,7 +62,7 @@ interface QueryOptions {
   ignoreEvalErrors?: boolean;
   callback?: CallbackFunction;
   maxParentChainDepth?: number;
-  maxRegexSteps?: number;
+  allowDynamicRegex?: boolean;
   enableCache?: boolean;
   wrap?: boolean;
   flatten?: boolean | number;
@@ -83,7 +83,7 @@ interface QueryOptions {
 | `ignoreEvalErrors` | `boolean` | `false` | Ignore errors during filter evaluation |
 | `callback` | [CallbackFunction](#callbackfunction) | `undefined` | Callback invoked for each result |
 | `maxParentChainDepth` | `number` | `Infinity` | Maximum depth for parent chain tracking |
-| `maxRegexSteps` | `number` | `80000000` | Work budget for `match()`/`search()` in one query, in matcher steps (about one second of matching); the query throws `RegexLimitError` when it is used up. `0` or `Infinity` disables it. See [RFC 9535 compliance](../rfc9535-compliance.md#regular-expressions-in-match-and-search) |
+| `allowDynamicRegex` | `boolean` | `false` | Allow `match()`/`search()` patterns that are not string literals in the query, for example `match(@.code, @.pattern)`. **Unsafe for untrusted documents**: whoever writes the document then chooses the regular expressions. See [RFC 9535 compliance](../rfc9535-compliance.md#regular-expressions-in-match-and-search) |
 | `enableCache` | `boolean` | `false` | Enable result caching |
 | `wrap` | `boolean` | `true` | Wrap results in an array (default behavior) |
 | `flatten` | `boolean \| number` | `false` | Flatten nested arrays (true = 1 level, number = N levels) |

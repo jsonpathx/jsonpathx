@@ -1,0 +1,146 @@
+/**
+ * By default the pattern argument of match() and search() must be a literal written in
+ * the query. A pattern taken from the document (or computed) is refused before the
+ * query runs, unless the `allowDynamicRegex` option is set. This keeps the cost of
+ * regular expressions under the control of whoever writes the query.
+ */
+import type { PathNode } from "../ast/index.js";
+import { parsePath } from "../parser/index.js";
+import { ParseError } from "../parser/errors.js";
+import { parseFilterExpression } from "../filter/rfc.js";
+import { parseSafeExpression } from "../eval/safe.js";
+import type { EvalOptions } from "./evaluate.js";
+
+const regexFunctions = new Set(["match", "search"]);
+const MAX_CACHE_ENTRIES = 1000;
+const checked = new Map<string, boolean>();
+
+type Mode = { rfc: boolean; safe: boolean; shadowed: Set<string> };
+
+type AnyNode = { type?: unknown; [key: string]: unknown };
+
+function isNode(value: unknown): value is AnyNode {
+  return typeof value === "object" && value !== null;
+}
+
+function isLiteral(node: unknown): boolean {
+  return isNode(node) && node.type === "Literal";
+}
+
+// RFC 9535 filter expression tree (filter/rfc.ts).
+function rfcExpressionIsLiteralOnly(node: unknown, mode: Mode): boolean {
+  if (!isNode(node)) {
+    return true;
+  }
+  switch (node.type) {
+    case "Function": {
+      const args = Array.isArray(node.args) ? node.args : [];
+      if (regexFunctions.has(String(node.name)) && args.length > 1 && !isLiteral(args[1])) {
+        return false;
+      }
+      return args.every((arg) => rfcExpressionIsLiteralOnly(arg, mode));
+    }
+    case "Path":
+      return pathIsLiteralOnly(node.ast as PathNode, { ...mode, rfc: true });
+    case "Unary":
+      return rfcExpressionIsLiteralOnly(node.expr, mode);
+    case "Binary":
+      return rfcExpressionIsLiteralOnly(node.left, mode) && rfcExpressionIsLiteralOnly(node.right, mode);
+    default:
+      return true;
+  }
+}
+
+// Safe-evaluation tree (eval/safe.ts).
+function safeExpressionIsLiteralOnly(node: unknown, shadowed: Set<string>): boolean {
+  if (!isNode(node)) {
+    return true;
+  }
+  if (node.type === "Call") {
+    const args = Array.isArray(node.args) ? node.args : [];
+    const name = String(node.name);
+    if (regexFunctions.has(name) && !shadowed.has(name) && args.length > 1 && !isLiteral(args[1])) {
+      return false;
+    }
+  }
+  for (const key of ["object", "key", "operand", "left", "right", "test", "consequent", "alternate"]) {
+    if (key in node && !safeExpressionIsLiteralOnly(node[key], shadowed)) {
+      return false;
+    }
+  }
+  if (Array.isArray(node.args)) {
+    return node.args.every((arg) => safeExpressionIsLiteralOnly(arg, shadowed));
+  }
+  return true;
+}
+
+function expressionIsLiteralOnly(source: string, rfcFilter: boolean, mode: Mode): boolean {
+  try {
+    if (rfcFilter) {
+      return rfcExpressionIsLiteralOnly(parseFilterExpression(source), mode);
+    }
+    if (mode.safe) {
+      return safeExpressionIsLiteralOnly(parseSafeExpression(source).root, mode.shadowed);
+    }
+  } catch {
+    // A syntax error is reported by the evaluation itself.
+  }
+  return true;
+}
+
+function pathIsLiteralOnly(ast: PathNode, mode: Mode): boolean {
+  const paths = ast.type === "UnionPath" ? ast.paths : [ast];
+  for (const path of paths) {
+    for (const segment of path.segments) {
+      if (segment.type === "Filter") {
+        if (!expressionIsLiteralOnly(segment.expression, mode.rfc, mode)) {
+          return false;
+        }
+      } else if (segment.type === "Script") {
+        if (!expressionIsLiteralOnly(segment.expression, false, mode)) {
+          return false;
+        }
+      }
+    }
+  }
+  return true;
+}
+
+/**
+ * Throws a ParseError when a match() or search() call in `path` takes its pattern from
+ * anything other than a literal, unless `allowDynamicRegex` is set.
+ */
+export function assertLiteralRegexPatterns(path: string, options: EvalOptions & { allowDynamicRegex?: boolean }): void {
+  if (options.allowDynamicRegex === true) {
+    return;
+  }
+  const rfc = options.filterMode === "rfc";
+  const safe = options.eval === "safe" && !options.preventEval;
+  if (!rfc && !safe) {
+    return;
+  }
+  const sandbox = options.sandbox ?? {};
+  const shadowed = new Set([...regexFunctions].filter((name) => safe && Object.prototype.hasOwnProperty.call(sandbox, name)));
+  const key = `${rfc ? 1 : 0}${safe ? 1 : 0}${[...shadowed].join(",")}|${path}`;
+  let ok = checked.get(key);
+  if (ok === undefined) {
+    let ast: PathNode | null = null;
+    try {
+      ast = parsePath(path);
+    } catch {
+      ast = null;
+    }
+    ok = ast === null || pathIsLiteralOnly(ast, { rfc, safe, shadowed });
+    if (checked.size >= MAX_CACHE_ENTRIES) {
+      checked.clear();
+    }
+    checked.set(key, ok);
+  }
+  if (!ok) {
+    throw new ParseError(
+      "match() and search() take their pattern from a string literal in the query; " +
+        "set the allowDynamicRegex option to allow patterns from the document (unsafe for untrusted documents)",
+      0
+    );
+  }
+}

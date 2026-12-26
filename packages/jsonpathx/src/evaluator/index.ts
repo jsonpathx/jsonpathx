@@ -7,7 +7,7 @@ import type { EvalContext } from "./context.js";
 import { buildPayload, type ResultPayload } from "../results/payload.js";
 import { JSONPathQuery } from "../core/query-instance.js";
 import { QueryCache, getGlobalCache, isGlobalCacheEnabled } from "../core/cache.js";
-import { withRegexBudget } from "../filter/iregexp.js";
+import { assertLiteralRegexPatterns } from "./regex-policy.js";
 
 export type CallbackType = "value" | "property";
 
@@ -26,8 +26,11 @@ export type QueryOptions = EvalOptions & {
   callback?: CallbackFunction;
   enableCache?: boolean;
   maxParentChainDepth?: number;
-  /** Work budget for match()/search() in one query, in matcher steps; 0 or Infinity disables it. */
-  maxRegexSteps?: number;
+  /**
+   * Allow match()/search() patterns that are not string literals in the query (for
+   * example taken from the document). Unsafe for untrusted documents. Default false.
+   */
+  allowDynamicRegex?: boolean;
   parent?: unknown;
   parentProperty?: string | number;
   filterMode?: FilterMode;
@@ -73,6 +76,8 @@ export function querySync<T = unknown>(
 ): T[] {
   const useCache = options.enableCache ?? isGlobalCacheEnabled();
   if (useCache) {
+    // Checked before the cache, so a cached result never bypasses the refusal.
+    assertLiteralRegexPatterns(path, options);
     const cache = getGlobalCache();
     const key = QueryCache.createKey(path, data);
     const cached = cache.get(key);
@@ -123,7 +128,8 @@ function attachParentChains(
 }
 
 export function JSONPath(options: JSONPathOptions): unknown {
-  return withRegexBudget(options.maxRegexSteps, () => runJSONPath(options));
+  assertLiteralRegexPatterns(options.path, options);
+  return runJSONPath(options);
 }
 
 function runJSONPath(options: JSONPathOptions): unknown {
