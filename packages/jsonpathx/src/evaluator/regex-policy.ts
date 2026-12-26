@@ -132,14 +132,14 @@ export function assertLiteralRegexPatterns(
   if (!rfc && !safe) {
     return;
   }
+  if (!path.includes("(") || (!path.includes("match") && !path.includes("search"))) {
+    // Neither function is called, so there is nothing to check (and nothing to parse).
+    return;
+  }
   const sandbox = options.sandbox ?? {};
   const shadowed = new Set([...regexFunctions].filter((name) => safe && Object.prototype.hasOwnProperty.call(sandbox, name)));
   const key = `${rfc ? 1 : 0}${standardOnly ? 1 : 0}${safe ? 1 : 0}${[...shadowed].join(",")}|${path}`;
   let ok = checked.get(key);
-  if (ok === undefined && !path.includes("match") && !path.includes("search")) {
-    // Neither function is named, so there is nothing to check (and nothing to parse).
-    ok = true;
-  }
   if (ok === undefined) {
     let ast: PathNode | null = null;
     try {
