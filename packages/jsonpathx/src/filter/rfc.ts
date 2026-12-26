@@ -42,13 +42,29 @@ const functionsRequiringComparison = new Set(["length", "count", "value"]);
 const filterExpressionCache = new WeakMap<FilterNode, FilterExpression>();
 
 /**
- * Most levels of nesting in a filter. Each parenthesised group, `!`, function call and
- * filter inside a query adds one level.
+ * Most levels of nesting in a filter. Each parenthesised group, function call, bracket
+ * inside a query (a filter or a bracketed selector) and `!` adds one level.
  */
 export const MAX_FILTER_NESTING = 64;
 
-export function parseFilterExpression(source: string, nesting = 0): FilterExpression {
-  const parser = new FilterParser(source, nesting);
+/**
+ * Work counter for tests: characters read by the nesting check, the filter parser and
+ * the parsing of queries inside filters.
+ */
+export const filterParseWork = { units: 0 };
+
+/**
+ * Parses a filter expression. Unless `nested` is set (the expression lies inside one
+ * that was already checked), its nesting is first checked with one linear pass over
+ * the whole text, filters inside queries included, so a deep filter is refused before
+ * any recursive parsing. Filters inside queries are parsed when they are evaluated.
+ */
+export function parseFilterExpression(source: string, nested = false): FilterExpression {
+  if (!nested) {
+    checkFilterNesting(source);
+  }
+  filterParseWork.units += source.length;
+  const parser = new FilterParser(source);
   const expr = parser.parseExpression();
   parser.skipWhitespace();
   if (!parser.isAtEnd()) {
@@ -492,7 +508,8 @@ function applyFilter(
 ): EvalContext[] {
   let expr = filterExpressionCache.get(segment);
   if (!expr) {
-    expr = parseFilterExpression(segment.expression);
+    // Inside a filter whose whole text passed checkFilterNesting.
+    expr = parseFilterExpression(segment.expression, true);
     filterExpressionCache.set(segment, expr);
   }
   return contexts.flatMap((context) => {
@@ -651,6 +668,83 @@ function validateBooleanExpression(expr: FilterExpression): void {
   }
 }
 
+function nestingError(index: number): ParseError {
+  return new ParseError(`Filter expression nesting is deeper than ${MAX_FILTER_NESTING} levels`, index);
+}
+
+/**
+ * Checks, in one pass, that no point of a filter expression is nested deeper than
+ * MAX_FILTER_NESTING. Counted: open brackets and parentheses (filters inside queries,
+ * groups, function calls, bracketed selectors) and the `!` operators whose operand has
+ * not ended. A `!` ends at the next binary operator, comma or closing bracket of its
+ * level, or with the parenthesised group it applies to. The count is never below the
+ * parser's, so the parser and the evaluator recurse at most MAX_FILTER_NESTING levels
+ * (plus a few frames each) for the expression and every filter inside it. String
+ * literals are skipped.
+ */
+function checkFilterNesting(source: string): void {
+  // Per open bracket: its kind, and the `!` operators pending before it opened.
+  const kinds: string[] = [];
+  const outerBangs: number[] = [];
+  let depth = 0;
+  let bangs = 0;
+  const length = source.length;
+  filterParseWork.units += length;
+  for (let i = 0; i < length; i += 1) {
+    const char = source[i] as string;
+    if (char === "'" || char === "\"") {
+      for (i += 1; i < length && source[i] !== char; i += 1) {
+        if (source[i] === "\\") {
+          i += 1;
+        }
+      }
+      continue;
+    }
+    if (char === "!") {
+      if (source[i + 1] === "=") {
+        depth -= bangs;
+        bangs = 0;
+        i += 1;
+        continue;
+      }
+      bangs += 1;
+      depth += 1;
+      if (depth > MAX_FILTER_NESTING) {
+        throw nestingError(i);
+      }
+      continue;
+    }
+    if (char === "(" || char === "[") {
+      kinds.push(char);
+      outerBangs.push(bangs);
+      bangs = 0;
+      depth += 1;
+      if (depth > MAX_FILTER_NESTING) {
+        throw nestingError(i);
+      }
+      continue;
+    }
+    if (char === ")" || char === "]") {
+      if (kinds.length === 0) {
+        continue; // unbalanced: the parser reports it
+      }
+      const kind = kinds.pop();
+      depth -= 1 + bangs;
+      bangs = outerBangs.pop() as number;
+      if (kind === "(") {
+        // A group or call ends the operand of the `!` operators before it.
+        depth -= bangs;
+        bangs = 0;
+      }
+      continue;
+    }
+    if (char === "&" || char === "|" || char === "=" || char === "<" || char === ">" || char === ",") {
+      depth -= bangs;
+      bangs = 0;
+    }
+  }
+}
+
 /** `a op b op c ...` as a balanced tree, so its depth grows with log2 of its length. */
 function balancedChain(operator: "&&" | "||", operands: FilterExpression[]): FilterExpression {
   let level = operands;
@@ -664,17 +758,6 @@ function balancedChain(operator: "&&" | "||", operands: FilterExpression[]): Fil
     level = next;
   }
   return level[0] as FilterExpression;
-}
-
-function parseNestedFilters(ast: PathNode, nesting: number): void {
-  const paths = ast.type === "UnionPath" ? ast.paths : [ast];
-  for (const path of paths) {
-    for (const segment of path.segments) {
-      if (segment.type === "Filter" && !filterExpressionCache.has(segment)) {
-        filterExpressionCache.set(segment, parseFilterExpression(segment.expression, nesting));
-      }
-    }
-  }
 }
 
 function isSingularPath(ast: PathNode): boolean {
@@ -704,14 +787,10 @@ function isSingularPath(ast: PathNode): boolean {
 class FilterParser {
   source: string;
   index = 0;
-  private depth: number;
+  private depth = 0;
 
-  constructor(source: string, nesting: number) {
+  constructor(source: string) {
     this.source = source;
-    this.depth = nesting;
-    if (nesting > MAX_FILTER_NESTING) {
-      throw new ParseError(`Filter expression nesting is deeper than ${MAX_FILTER_NESTING} levels`, 0);
-    }
   }
 
   private enter(): void {
@@ -886,10 +965,8 @@ class FilterParser {
     const start = this.index;
     const scope = this.source[start] === "$" ? "root" : "current";
     const path = this.readPathString();
+    filterParseWork.units += path.length;
     const ast = parsePath(path);
-    // Filters inside the query are parsed now, one level deeper, so nesting is checked
-    // before evaluation. The evaluator reuses them from the cache.
-    parseNestedFilters(ast, this.depth + 1);
     const singular = isSingularPath(ast);
     return { type: "Path", path, ast, singular, scope };
   }

@@ -15,7 +15,8 @@ import { BoundedCache, QUERY_CACHE_ENTRIES, QUERY_CACHE_KEY_UNITS } from "../cor
 const regexFunctions = new Set(["match", "search"]);
 const checked = new BoundedCache<boolean>("regex policy", QUERY_CACHE_ENTRIES, QUERY_CACHE_KEY_UNITS);
 
-type Mode = { rfc: boolean; safe: boolean; shadowed: Set<string> };
+/** `inner`: inside an RFC filter whose nesting was already checked. */
+type Mode = { rfc: boolean; safe: boolean; shadowed: Set<string>; inner?: boolean };
 
 type AnyNode = { type?: unknown; [key: string]: unknown };
 
@@ -41,7 +42,7 @@ function rfcExpressionIsLiteralOnly(node: unknown, mode: Mode): boolean {
       return args.every((arg) => rfcExpressionIsLiteralOnly(arg, mode));
     }
     case "Path":
-      return pathIsLiteralOnly(node.ast as PathNode, { ...mode, rfc: true });
+      return pathIsLiteralOnly(node.ast as PathNode, { ...mode, rfc: true, inner: true });
     case "Unary":
       return rfcExpressionIsLiteralOnly(node.expr, mode);
     case "Binary":
@@ -77,7 +78,7 @@ function safeExpressionIsLiteralOnly(node: unknown, shadowed: Set<string>): bool
 function expressionIsLiteralOnly(source: string, rfcFilter: boolean, mode: Mode): boolean {
   try {
     if (rfcFilter) {
-      return rfcExpressionIsLiteralOnly(parseFilterExpression(source), mode);
+      return rfcExpressionIsLiteralOnly(parseFilterExpression(source, mode.inner === true), mode);
     }
     if (mode.safe) {
       return safeExpressionIsLiteralOnly(parseSafeExpression(source).root, mode.shadowed);
@@ -123,6 +124,10 @@ export function assertLiteralRegexPatterns(path: string, options: EvalOptions & 
   const shadowed = new Set([...regexFunctions].filter((name) => safe && Object.prototype.hasOwnProperty.call(sandbox, name)));
   const key = `${rfc ? 1 : 0}${safe ? 1 : 0}${[...shadowed].join(",")}|${path}`;
   let ok = checked.get(key);
+  if (ok === undefined && !path.includes("match") && !path.includes("search")) {
+    // Neither function is named, so there is nothing to check (and nothing to parse).
+    ok = true;
+  }
   if (ok === undefined) {
     let ast: PathNode | null = null;
     try {

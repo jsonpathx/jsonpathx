@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { JSONPath, JSONPathLimitError } from "../../src/index.js";
 import { ParseError } from "../../src/parser/errors.js";
+import { filterParseWork } from "../../src/filter/rfc.js";
 import { pathWork } from "../../src/evaluator/context.js";
 import { BoundedCache, moduleCaches } from "../../src/core/bounded-cache.js";
 
@@ -308,4 +309,27 @@ test("filter nesting: long && and || chains are not nesting and evaluate", () =>
   assert.deepEqual(JSONPath({ path: any, json: doc, filterMode: "rfc" }), [{ a: 1, b: 3 }]);
   const mixed = `$[?@.b == 9 || @.a == 1 && @.b == 2${" || @.b == 9".repeat(n)}]`;
   assert.deepEqual(JSONPath({ path: mixed, json: doc, filterMode: "rfc" }), [{ a: 1, b: 2 }]);
+});
+
+test("filter nesting: parse work is linear in the query length at any depth", () => {
+  const body = Array(25_000).fill("@.a").join(" && "); // about 175,000 characters
+  for (const depth of [1, 30, 62]) {
+    const path = `$[?@${"[?@".repeat(depth)}[?${body}]${"]".repeat(depth)}]`;
+    filterParseWork.units = 0;
+    // The items are scalars, so evaluation reaches only the first filter inside the
+    // query: the outer filter is read three times (nesting check, parser, its query)
+    // and the reached one twice (parser, its query), whatever the depth.
+    assert.deepEqual(JSONPath({ path, json: [1, 2], filterMode: "rfc" }), []);
+    assert.ok(filterParseWork.units <= 5 * path.length, `depth ${depth}: ${filterParseWork.units} for ${path.length}`);
+  }
+  const deepest = `$[?@${"[?@".repeat(62)}[?${"(".repeat(1)}@.a${")".repeat(1)}]${"]".repeat(62)}]`;
+  assert.doesNotThrow(() => JSONPath({ path: deepest, json: [{ a: 1 }], filterMode: "rfc" }));
+});
+
+test("filter nesting: the error gives the position where the cap is passed", () => {
+  const path = `$[?@.a && ${"(".repeat(70)}@.a${")".repeat(70)}]`;
+  assert.throws(
+    () => JSONPath({ path, json: [{ a: 1 }], filterMode: "rfc" }),
+    (error: unknown) => error instanceof ParseError && error.index === "@.a && ".length + 64
+  );
 });
