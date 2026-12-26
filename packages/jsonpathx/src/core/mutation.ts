@@ -1,6 +1,8 @@
-import { query } from "../evaluator/index.js";
+import { evaluateContexts } from "../evaluator/index.js";
 import type { QueryOptions } from "../evaluator/index.js";
-import type { ResultPayload } from "../results/payload.js";
+import type { PathKey } from "../evaluator/context.js";
+import { buildPayload } from "../results/payload.js";
+import { toPathString } from "../results/path.js";
 import { parsePath } from "../parser/index.js";
 import type { PathNode, SelectorNode } from "../ast/index.js";
 
@@ -96,36 +98,38 @@ function writeOwn(target: any, key: string | number, value: unknown): void {
   defineOwn(target, key, value);
 }
 
-function parseJSONPath(path: string): Array<string | number> {
-  const segments: Array<string | number> = [];
-  let remaining = path.startsWith("$") ? path.substring(1) : path;
-
-  while (remaining.length > 0) {
-    const arrayMatch = remaining.match(/^\[(\d+)\]/);
-    if (arrayMatch) {
-      segments.push(Number.parseInt(arrayMatch[1] ?? "0", 10));
-      remaining = remaining.substring(arrayMatch[0].length);
-      continue;
-    }
-
-    const dotMatch = remaining.match(/^\.([^.\[]+)/);
-    if (dotMatch) {
-      segments.push(dotMatch[1] ?? "");
-      remaining = remaining.substring(dotMatch[0].length);
-      continue;
-    }
-
-    const bracketMatch = remaining.match(/^\[(?:"([^"]+)"|'([^']+)')\]/);
-    if (bracketMatch) {
-      segments.push((bracketMatch[1] ?? bracketMatch[2]) ?? "");
-      remaining = remaining.substring(bracketMatch[0].length);
-      continue;
-    }
-
-    break;
+/**
+ * Key array of a singular path (only member names and non-negative indexes), used
+ * by `createPath`. Any other path gives null, so nothing is created.
+ */
+function singularPathKeys(path: string): PathKey[] | null {
+  let ast: PathNode;
+  try {
+    ast = parsePath(path);
+  } catch {
+    return null;
   }
-
-  return segments;
+  if (ast.type === "UnionPath") {
+    return null;
+  }
+  const keys: PathKey[] = [];
+  for (const segment of ast.segments) {
+    if (segment.type === "Root") {
+      continue;
+    }
+    if (segment.type !== "Child") {
+      return null;
+    }
+    const selector = segment.selector;
+    if (selector.type === "IdentifierSelector") {
+      keys.push(selector.name);
+    } else if (selector.type === "IndexSelector" && selector.index >= 0) {
+      keys.push(selector.index);
+    } else {
+      return null;
+    }
+  }
+  return keys.length > 0 ? keys : null;
 }
 
 function navigateToPath(
@@ -169,12 +173,44 @@ function navigateToPath(
   return { parent: current, key: lastKey };
 }
 
-async function resolveEntries(data: unknown, path: string, options: MutationOptions): Promise<ResultPayload[]> {
-  const result = await query({ path, json: data, resultType: "all", ...options });
-  if (!Array.isArray(result)) {
-    return [];
+type Target = {
+  /** Keys from the root to the selected node, as the evaluator walked them. */
+  keys: PathKey[];
+  /** The normalized path, for reporting only. */
+  path: string;
+  value: unknown;
+};
+
+/** Runs the query and returns each selected node with its key array. */
+function resolveTargets(data: unknown, path: string, options: MutationOptions): Target[] {
+  const contexts = evaluateContexts(path, data, options);
+  return contexts.map((context) => {
+    const target: Target = { keys: context.path, path: toPathString(context.path), value: context.value };
+    if (options.callback) {
+      const value = options.callback(context.value, context.payloadType ?? "value", buildPayload(context));
+      if (value !== undefined) {
+        target.value = value;
+      }
+    }
+    return target;
+  });
+}
+
+/** Orders key arrays so that later array indexes and deeper nodes come first. */
+function compareKeysDescending(a: PathKey[], b: PathKey[]): number {
+  const length = Math.min(a.length, b.length);
+  for (let i = 0; i < length; i += 1) {
+    const left = a[i] as PathKey;
+    const right = b[i] as PathKey;
+    if (left === right) {
+      continue;
+    }
+    if (typeof left === "number" && typeof right === "number") {
+      return right - left;
+    }
+    return String(right) < String(left) ? -1 : 1;
   }
-  return result as ResultPayload[];
+  return b.length - a.length;
 }
 
 export async function set(
@@ -187,25 +223,24 @@ export async function set(
   const immutable = options.immutable !== false;
   const workingData = immutable ? deepClone(data) : data;
 
-  const entries = await resolveEntries(workingData, path, options);
+  const targets = resolveTargets(workingData, path, options);
   const modifiedPaths: string[] = [];
 
-  if (entries.length === 0 && options.createPath) {
-    const segments = parseJSONPath(path);
-    const location = navigateToPath(workingData as any, segments, true);
+  if (targets.length === 0 && options.createPath) {
+    const keys = singularPathKeys(path);
+    const location = keys ? navigateToPath(workingData as any, keys, true) : null;
     if (location) {
       writeOwn(location.parent, location.key, value);
       modifiedPaths.push(path);
     }
   } else {
-    for (const entry of entries) {
-      const segments = parseJSONPath(entry.path);
-      const location = navigateToPath(workingData as any, segments, false);
+    for (const target of targets) {
+      const location = navigateToPath(workingData as any, target.keys, false);
       if (!location) {
         continue;
       }
       writeOwn(location.parent, location.key, value);
-      modifiedPaths.push(entry.path);
+      modifiedPaths.push(target.path);
     }
   }
 
@@ -219,22 +254,18 @@ export async function update(
   options: MutationOptions = {}
 ): Promise<MutationResult> {
   assertSafePath(path);
-  const entries = await resolveEntries(data, path, options);
-  const values = entries.map((entry) => entry.value);
+  const targets = resolveTargets(data, path, options);
   const updated = await set(data, path, undefined, options);
   const workingData = updated.data;
   const modifiedPaths: string[] = [];
 
-  for (let i = 0; i < entries.length; i += 1) {
-    const entry = entries[i];
-    const segments = parseJSONPath(entry.path);
-    const location = navigateToPath(workingData as any, segments, false);
+  for (const target of targets) {
+    const location = navigateToPath(workingData as any, target.keys, false);
     if (!location) {
       continue;
     }
-    const nextValue = updater(values[i]);
-    writeOwn(location.parent, location.key, nextValue);
-    modifiedPaths.push(entry.path);
+    writeOwn(location.parent, location.key, updater(target.value));
+    modifiedPaths.push(target.path);
   }
 
   return { data: workingData, modified: modifiedPaths.length, paths: modifiedPaths };
@@ -246,15 +277,24 @@ export async function deleteAtPath(
   options: MutationOptions = {}
 ): Promise<MutationResult> {
   assertSafePath(path);
-  const entries = await resolveEntries(data, path, options);
+  const targets = resolveTargets(data, path, options);
   const immutable = options.immutable !== false;
   const workingData = immutable ? deepClone(data) : data;
-  const modifiedPaths: string[] = [];
 
-  for (const entry of entries) {
-    const segments = parseJSONPath(entry.path);
-    const location = navigateToPath(workingData as any, segments, false);
-    if (!location) {
+  // One removal per selected node, even when the query selects it twice.
+  const unique = new Map<string, Target>();
+  for (const target of targets) {
+    if (!unique.has(target.path)) {
+      unique.set(target.path, target);
+    }
+  }
+  // Remove later indexes and deeper nodes first, so earlier removals never shift
+  // the position of a node that is still to be removed.
+  const ordered = [...unique.values()].sort((a, b) => compareKeysDescending(a.keys, b.keys));
+  const removed = new Set<string>();
+  for (const target of ordered) {
+    const location = navigateToPath(workingData as any, target.keys, false);
+    if (!location || !hasOwnKey(location.parent, location.key)) {
       continue;
     }
     if (Array.isArray(location.parent)) {
@@ -262,8 +302,9 @@ export async function deleteAtPath(
     } else {
       delete location.parent[location.key];
     }
-    modifiedPaths.push(entry.path);
+    removed.add(target.path);
   }
+  const modifiedPaths = [...unique.keys()].filter((entry) => removed.has(entry));
 
   return { data: workingData, modified: modifiedPaths.length, paths: modifiedPaths };
 }
@@ -293,27 +334,26 @@ export async function insert(
   options: MutationOptions & { position?: "start" | "end" } = {}
 ): Promise<MutationResult> {
   assertSafePath(path);
-  const entries = await resolveEntries(data, path, options);
+  const targets = resolveTargets(data, path, options);
   const immutable = options.immutable !== false;
   const workingData = immutable ? deepClone(data) : data;
   const modifiedPaths: string[] = [];
 
-  for (const entry of entries) {
-    const segments = parseJSONPath(entry.path);
-    const location = navigateToPath(workingData as any, segments, false);
+  for (const target of targets) {
+    const location = navigateToPath(workingData as any, target.keys, false);
     if (!location) {
       continue;
     }
-    const target = hasOwnKey(location.parent, location.key) ? location.parent[location.key] : undefined;
-    if (!Array.isArray(target)) {
+    const array = hasOwnKey(location.parent, location.key) ? location.parent[location.key] : undefined;
+    if (!Array.isArray(array)) {
       continue;
     }
     if (options.position === "start") {
-      target.unshift(value);
+      array.unshift(value);
     } else {
-      target.push(value);
+      array.push(value);
     }
-    modifiedPaths.push(entry.path);
+    modifiedPaths.push(target.path);
   }
 
   return { data: workingData, modified: modifiedPaths.length, paths: modifiedPaths };

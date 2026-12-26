@@ -1,6 +1,14 @@
 import type { PathKey } from "./evaluator/context.js";
 import { parsePath, normalizePath } from "./parser/index.js";
 import type { PathNode, SelectorNode } from "./ast/index.js";
+import {
+  escapePointerToken,
+  formatName,
+  isCanonicalIndex,
+  unescapePointerToken
+} from "./results/path.js";
+
+const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 
 export type PathComponentType =
   | "root"
@@ -34,16 +42,22 @@ export function toPathArray(pathString: string): PathKey[] {
     }
 
     if (remaining[0] === "[") {
+      const quote = remaining[1];
+      if (quote === "'" || quote === "\"") {
+        const end = findClosingQuote(remaining, 2, quote);
+        if (end === -1 || remaining[end + 1] !== "]") {
+          throw new Error(`Invalid path: unterminated quoted name in "${pathString}"`);
+        }
+        components.push(decodeQuotedName(remaining.slice(1, end + 1), pathString));
+        remaining = remaining.slice(end + 2);
+        continue;
+      }
       const closeIndex = remaining.indexOf("]");
       if (closeIndex === -1) {
         throw new Error(`Invalid path: missing closing bracket in "${pathString}"`);
       }
-      let content = remaining.slice(1, closeIndex);
-      if ((content[0] === "\"" || content[0] === "'") && content[0] === content[content.length - 1]) {
-        content = content.slice(1, -1);
-      }
-      const num = Number.parseInt(content, 10);
-      components.push(Number.isNaN(num) ? content : num);
+      const content = remaining.slice(1, closeIndex);
+      components.push(/^-?[0-9]+$/.test(content) ? Number(content) : content);
       remaining = remaining.slice(closeIndex + 1);
       continue;
     }
@@ -75,6 +89,15 @@ export function toPathArray(pathString: string): PathKey[] {
 }
 
 export function toPathString(pathArray: PathKey[]): string {
+  return formatPathKeys(pathArray, true);
+}
+
+/**
+ * Formats a key array as a path string. Names are escaped with the same rules as
+ * normalized paths. With `markers`, a ".." component stands for recursive descent
+ * (the form toPathArray produces); without it, every string is a member name.
+ */
+function formatPathKeys(pathArray: PathKey[], markers: boolean): string {
   if (!pathArray || pathArray.length === 0) {
     return "$";
   }
@@ -82,10 +105,10 @@ export function toPathString(pathArray: PathKey[]): string {
   for (let i = 0; i < pathArray.length; i += 1) {
     const component = pathArray[i];
     if (i === 0) {
-      result = component === "$" ? "$" : `$['${component}']`;
+      result = component === "$" ? "$" : `$[${formatKey(component)}]`;
       continue;
     }
-    if (component === "..") {
+    if (markers && component === "..") {
       result += "..";
       continue;
     }
@@ -93,13 +116,17 @@ export function toPathString(pathArray: PathKey[]): string {
       result += `[${component}]`;
       continue;
     }
-    if (/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(component)) {
-      result += `.${component}`;
+    if (IDENTIFIER.test(component)) {
+      result += result.endsWith("..") ? component : `.${component}`;
     } else {
-      result += `['${component}']`;
+      result += `[${formatName(component)}]`;
     }
   }
   return result;
+}
+
+function formatKey(component: PathKey): string {
+  return typeof component === "number" ? String(component) : formatName(component);
 }
 
 export function toPointer(path: string | PathKey[]): string {
@@ -108,18 +135,21 @@ export function toPointer(path: string | PathKey[]): string {
     return "";
   }
   const components: string[] = [];
-  for (const component of pathArray) {
-    if (component === "$" || component === "..") {
-      continue;
-    }
-    const escaped = String(component).replace(/~/g, "~0").replace(/\//g, "~1");
-    components.push(escaped);
+  // A leading "$" is the root; every other component is a key, including "$" and "..".
+  const start = pathArray[0] === "$" ? 1 : 0;
+  for (let i = start; i < pathArray.length; i += 1) {
+    components.push(escapePointerToken(String(pathArray[i])));
   }
   return components.length ? `/${components.join("/")}` : "";
 }
 
+/**
+ * Converts a JSON Pointer to a path string. Every reference token becomes a member
+ * name, except a token in array index form ("0", "1", "25"; no leading zero),
+ * which becomes an index selector, since no document is given to tell the two apart.
+ */
 export function fromPointer(pointer: string): string {
-  return toPathString(fromPointerArray(pointer));
+  return formatPathKeys(fromPointerArray(pointer), false);
 }
 
 export function fromPointerArray(pointer: string): PathKey[] {
@@ -129,8 +159,8 @@ export function fromPointerArray(pointer: string): PathKey[] {
   if (!isPointer(pointer)) {
     throw new Error(`Invalid JSON Pointer: "${pointer}"`);
   }
-  const parts = pointer.split("/").slice(1).map((segment) => segment.replace(/~1/g, "/").replace(/~0/g, "~"));
-  return ["$", ...parts.map((part) => (Number.isNaN(Number(part)) ? part : Number(part)))];
+  const parts = pointer.split("/").slice(1).map(unescapePointerToken);
+  return ["$", ...parts.map((part) => (isCanonicalIndex(part) ? Number(part) : part))];
 }
 
 export function isValidPath(path: string): boolean {
@@ -260,13 +290,38 @@ export function contains(path: string, segment: string | number): boolean {
 }
 
 function appendProperty(current: string, name: string): string {
-  if (current.endsWith("..")) {
-    return /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name) ? name : `['${name}']`;
+  if (IDENTIFIER.test(name)) {
+    return current.endsWith("..") ? name : `.${name}`;
   }
-  if (/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name)) {
-    return `.${name}`;
+  return `[${formatName(name)}]`;
+}
+
+/** Index of the quote that closes a quoted name starting before `from`, or -1. */
+function findClosingQuote(text: string, from: number, quote: string): number {
+  for (let i = from; i < text.length; i += 1) {
+    if (text[i] === "\\") {
+      i += 1;
+      continue;
+    }
+    if (text[i] === quote) {
+      return i;
+    }
   }
-  return `['${name}']`;
+  return -1;
+}
+
+/** Decodes a quoted name with the parser's own string rules. */
+function decodeQuotedName(quoted: string, pathString: string): string {
+  try {
+    const ast = parsePath(`$[${quoted}]`);
+    const segment = ast.type === "Path" ? ast.segments[ast.segments.length - 1] : undefined;
+    if (segment?.type === "Child" && segment.selector.type === "IdentifierSelector") {
+      return segment.selector.name;
+    }
+  } catch {
+    // reported below
+  }
+  throw new Error(`Invalid path: bad quoted name ${quoted} in "${pathString}"`);
 }
 
 function toSimplePathArray(path: string): PathKey[] {
