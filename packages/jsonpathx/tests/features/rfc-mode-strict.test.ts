@@ -1,0 +1,174 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { JSONPath, querySync } from "../../src/index.js";
+
+// filterMode 'rfc' takes only RFC 9535 filter syntax. Filters that use a jsonpath-plus
+// extension are refused with a syntax error instead of being read with the lax parser
+// (`@path` as `@.path` and so on).
+
+const json = {
+  a: [
+    1,
+    { b: [1, 2], path: "p", parent: "q", property: "r", parentProperty: "s", root: "t", x: 1, s: "ab" },
+    2
+  ],
+  name: { x: 1 }
+};
+
+const typeSelectors = [
+  "null",
+  "boolean",
+  "number",
+  "string",
+  "array",
+  "object",
+  "integer",
+  "scalar",
+  "undefined",
+  "function",
+  "nonFinite",
+  "other"
+];
+
+const refused: Array<[string, string]> = [
+  ["@path", "$.a[?(@path == 'p')]"],
+  ["@path bare", "$.a[?@path]"],
+  ["@parent", "$.a[?(@parent == 'q')]"],
+  ["@property", "$.a[?(@property == 'r')]"],
+  ["@parentProperty", "$.a[?(@parentProperty == 's')]"],
+  ["@root", "$.a[?(@root == 't')]"],
+  ["$name", "$.a[?($name.x == 1)]"],
+  ["^", "$.a[?(@.b^ == 1)]"],
+  ["~", "$.a[?(@.b~ == 'b')]"],
+  ["backtick name", "$.a[?(@.`x == 1)]"],
+  ["script", "$.a[?(@.b[(@.length-1)] == 2)]"],
+  ["nested @path", "$.a[?@.b[?@path]]"],
+  ["nested @root", "$.a[?@.b[?@root]]"],
+  ...typeSelectors.map((name): [string, string] => [`type selector ${name}`, `$.a[?(@.b@${name}())]`]),
+  ...typeSelectors.map((name): [string, string] => [`type selector ${name} as query`, `$.a[?(@${name}())]`])
+];
+
+function assertRefused(label: string, run: () => unknown): void {
+  assert.throws(run, (error: unknown) => {
+    assert.ok(error instanceof Error, label);
+    assert.equal(error.name, "ParseError", `${label}: ${error.message}`);
+    assert.match(error.message, /not RFC 9535 filter syntax/, label);
+    return true;
+  });
+}
+
+test("filterMode 'rfc' refuses each non-RFC filter form", () => {
+  for (const [label, query] of refused) {
+    assertRefused(`${label}: ${query}`, () => JSONPath({ path: query, json, filterMode: "rfc" }));
+  }
+});
+
+test("filterMode 'rfc': ignoreEvalErrors does not hide the refusal", () => {
+  for (const [label, query] of refused) {
+    assertRefused(`${label}: ${query}`, () =>
+      JSONPath({ path: query, json, filterMode: "rfc", ignoreEvalErrors: true })
+    );
+  }
+});
+
+test("filterMode 'rfc' refuses for every result type and entry point", async () => {
+  const query = "$.a[?(@path == 'p')]";
+  for (const resultType of ["value", "path", "pointer", "parent", "parentProperty", "all"] as const) {
+    assertRefused(resultType, () => JSONPath({ path: query, json, filterMode: "rfc", resultType }));
+  }
+  assertRefused("querySync", () => querySync(query, json, { filterMode: "rfc" }));
+  assertRefused("querySync cached", () => querySync(query, json, { filterMode: "rfc", enableCache: true }));
+  await assert.rejects(JSONPath.query(query, json, { filterMode: "rfc" }), /not RFC 9535 filter syntax/);
+});
+
+test("filterMode 'rfc' refuses before any target is visited", () => {
+  let visited = 0;
+  assertRefused("callback", () =>
+    JSONPath({
+      path: "$.a[?(@path == 'p')]",
+      json,
+      filterMode: "rfc",
+      callback: () => {
+        visited += 1;
+      }
+    })
+  );
+  assert.equal(visited, 0);
+});
+
+test("filterMode 'rfc': a filter that does not parse gets the same message with its reason", () => {
+  assert.throws(
+    () => JSONPath({ path: "$.a[?(@ === 1)]", json, filterMode: "rfc" }),
+    (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.match(error.message, /not RFC 9535 filter syntax/);
+      assert.match(error.message, /: .+/);
+      return true;
+    }
+  );
+});
+
+test("filterMode 'rfc': the quoted filter text is capped", () => {
+  const long = `@.${"x".repeat(500)}@string()`;
+  assert.throws(
+    () => JSONPath({ path: `$.a[?${long}]`, json, filterMode: "rfc" }),
+    (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.match(error.message, /not RFC 9535 filter syntax/);
+      assert.ok(error.message.length < 400, `message length ${error.message.length}`);
+      return true;
+    }
+  );
+});
+
+test("filterMode 'rfc': a filter that is never reached does not throw", () => {
+  assert.deepStrictEqual(JSONPath({ path: "$.missing[?@path]", json, filterMode: "rfc" }), []);
+});
+
+const books = {
+  store: {
+    book: [
+      { category: "reference", author: "Nigel", price: 8.95 },
+      { category: "fiction", author: "Evelyn", price: 12.99 },
+      { category: "fiction", author: "Herman", price: 8.99, isbn: "0-553-21311-3" }
+    ],
+    bicycle: { color: "red", price: 19.95 }
+  }
+};
+
+test("filterMode 'rfc': standard filters keep their results", () => {
+  const rfc = (query: string, resultType: "value" | "path" = "value") =>
+    JSONPath({ path: query, json: books, filterMode: "rfc", resultType });
+  assert.deepStrictEqual(rfc("$..book[?(@.price < 10)].author"), ["Nigel", "Herman"]);
+  assert.deepStrictEqual(rfc("$..book[?@.isbn].author"), ["Herman"]);
+  assert.deepStrictEqual(rfc("$..book[?!@.isbn].author"), ["Nigel", "Evelyn"]);
+  assert.deepStrictEqual(rfc("$..book[?@.category == 'fiction' && @.price > 10].author"), ["Evelyn"]);
+  assert.deepStrictEqual(rfc("$..book[?@.price < $.store.bicycle.price].author"), ["Nigel", "Evelyn", "Herman"]);
+  assert.deepStrictEqual(rfc("$..book[?length(@.author) == 5]", "path"), ["$['store']['book'][0]"]);
+  assert.deepStrictEqual(rfc("$..book[?count(@.*) > 3].author"), ["Herman"]);
+  assert.deepStrictEqual(rfc("$..book[?value(@.author) == 'Nigel'].price"), [8.95]);
+  assert.deepStrictEqual(rfc("$..book[?match(@.author, 'H.*')].author"), ["Herman"]);
+  assert.deepStrictEqual(rfc("$..book[?search(@.author, 'v')].author"), ["Evelyn"]);
+  assert.deepStrictEqual(rfc("$.store[?@.color == 'red'].price"), [19.95]);
+  assert.deepStrictEqual(rfc("$.store.book[?@['price'] > 9].author"), ["Evelyn"]);
+  // Member names that only look like the refused forms stay standard.
+  assert.deepStrictEqual(JSONPath({ path: "$.a[?@.path == 'p'].root", json, filterMode: "rfc" }), ["t"]);
+  assert.deepStrictEqual(JSONPath({ path: "$.a[?@['parent'] == 'q'].x", json, filterMode: "rfc" }), [1]);
+  assert.deepStrictEqual(JSONPath({ path: "$.a[?@.b[?@ == 2]].x", json, filterMode: "rfc" }), [1]);
+});
+
+test("filterMode 'rfc' and ignoreEvalErrors: standard filters keep their results", () => {
+  assert.deepStrictEqual(
+    JSONPath({ path: "$..book[?(@.price < 10)].author", json: books, filterMode: "rfc", ignoreEvalErrors: true }),
+    ["Nigel", "Herman"]
+  );
+});
+
+test("the default filter mode is unchanged for non-RFC filters", () => {
+  // With eval off they are refused as before; with eval 'safe' they run as JavaScript-style filters.
+  assert.throws(() => JSONPath({ path: "$.a[?(@path)]", json }), /Evaluation is disabled/);
+  assert.deepStrictEqual(
+    JSONPath({ path: "$.a[?(@property == 1)]", json, eval: "safe" }),
+    [{ b: [1, 2], path: "p", parent: "q", property: "r", parentProperty: "s", root: "t", x: 1, s: "ab" }]
+  );
+});

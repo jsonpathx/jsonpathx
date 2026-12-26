@@ -829,6 +829,33 @@ export function standardFilter(segment: FilterNode): FilterExpression | null {
   return result;
 }
 
+/** Longest part of a filter's text quoted in the error of notStandardFilterError. */
+const QUOTED_FILTER_LENGTH = 80;
+
+/**
+ * The error filterMode 'rfc' throws for a filter that standardFilter refuses: one that
+ * does not parse, or that uses a jsonpath-plus extension (`@path`, `@parent`,
+ * `@property`, `@parentProperty`, `@root`, `$name`, `^`, `~`, type selectors, backtick
+ * names, scripts). It is a syntax error, so ignoreEvalErrors does not hide it. For a
+ * filter that does not parse, the parser's reason and position are kept.
+ */
+export function notStandardFilterError(segment: FilterNode): ParseError {
+  const text =
+    segment.expression.length > QUOTED_FILTER_LENGTH
+      ? `${segment.expression.slice(0, QUOTED_FILTER_LENGTH)}...`
+      : segment.expression;
+  const message = `Filter ${JSON.stringify(text)} is not RFC 9535 filter syntax, which filterMode 'rfc' requires`;
+  try {
+    parsedFilter(segment);
+  } catch (error) {
+    if (error instanceof ParseError) {
+      return new ParseError(`${message}: ${error.message.replace(/ \(at \d+\)$/, "")}`, error.index);
+    }
+    throw error;
+  }
+  return new ParseError(message, 0);
+}
+
 function isStandardExpression(expr: FilterExpression): boolean {
   switch (expr.type) {
     case "Path":

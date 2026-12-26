@@ -198,13 +198,14 @@ const all = await JSONPath.query('$.items[*].name', data, {
 Filter behavior mode for JSONPath queries.
 
 ```typescript
-type FilterMode = 'jsonpath' | 'xpath';
+type FilterMode = 'jsonpath' | 'xpath' | 'rfc';
 ```
 
 **Values:**
 
 - `'jsonpath'` - Filters select matched items (default JSONPath behavior)
 - `'xpath'` - Filters apply to the current node (XPath-style behavior)
+- `'rfc'` - Filters are RFC 9535 filters and run without `eval`. Since 0.5.0 a filter that is not RFC 9535 syntax (`@path`, `@parent`, `@property`, `@parentProperty`, `@root`, `$name`, `^`, `~`, type selectors, backtick names, scripts) throws a `ParseError` when it is reached, also with `ignoreEvalErrors`
 
 **Example:**
 
