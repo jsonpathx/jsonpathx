@@ -296,7 +296,8 @@ await JSONPath.query('$.items[?(!@.removed)]', data);
 
 - A pattern that is not valid I-Regexp makes the function return `false`, as RFC 9535 requires. Not part of I-Regexp: lookahead and lookbehind, backreferences, non-capturing and named groups (`(?:...)`, `(?<n>...)`), lazy quantifiers (`*?`), shorthand classes such as `\d`, `\w`, `\s` and `\b`, `\x`/`\u` escapes, and long category names (`\p{Letter}`; use `\p{L}`).
 - `^` and `$` are ordinary characters. `match()` always tests the whole string and `search()` any substring, so neither needs anchors. `.` matches any character except `\n` and `\r`.
-- A quantified group may not contain a quantifier: `(a+)+`, `(ab*)*` and `(a{2})+` are refused (the function returns `false`). `(ab)+` and `a+b*` are fine.
+- Patterns are run by jsonpathx's own matcher, not by the JavaScript regular expression engine. The matcher simulates the pattern's automaton one character at a time, so the time to test a string grows linearly with the string's length times the size of the pattern, whatever the pattern looks like.
+- A pattern may compile to at most 1,000 states. Each character, class or `.` is one state, and counted repetition is expanded (`a{50}` is 50 states, `(ab){1,3}` about 9). A larger pattern makes the function return `false`.
 - The tested string may be at most 65,536 UTF-16 code units long; for a longer string the function returns `false`.
 
 **Test Coverage**: ✅ `tests/rfc9535/standard-functions.test.ts`
