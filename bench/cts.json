@@ -8488,21 +8488,23 @@
       ]
     },
     {
-      "name": "functions, match, explicit caret",
+      "name": "functions, match, caret is an ordinary character",
       "selector": "$[?match(@, '^ab.*')]",
       "document": [
         "abc",
         "axc",
         "ab",
-        "xab"
+        "xab",
+        "^abc",
+        "^ab"
       ],
       "result": [
-        "abc",
-        "ab"
+        "^abc",
+        "^ab"
       ],
       "result_paths": [
-        "$[0]",
-        "$[2]"
+        "$[4]",
+        "$[5]"
       ],
       "tags": [
         "function",
@@ -8510,19 +8512,23 @@
       ]
     },
     {
-      "name": "functions, match, explicit dollar",
+      "name": "functions, match, dollar is an ordinary character",
       "selector": "$[?match(@, '.*bc$')]",
       "document": [
         "abc",
         "axc",
         "ab",
-        "abcx"
+        "abcx",
+        "abc$",
+        "xbc$"
       ],
       "result": [
-        "abc"
+        "abc$",
+        "xbc$"
       ],
       "result_paths": [
-        "$[0]"
+        "$[4]",
+        "$[5]"
       ],
       "tags": [
         "function",

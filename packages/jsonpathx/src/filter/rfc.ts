@@ -7,6 +7,7 @@ import { collectDescendants } from "../evaluator/recursive.js";
 import { applySelector } from "../evaluator/selectors.js";
 import { matchesTypeSelector } from "../evaluator/types.js";
 import { evaluateExpression as evaluateScript } from "../eval/index.js";
+import { iregexpMatch, iregexpSearch } from "./iregexp.js";
 import type { EvalOptions } from "../evaluator/evaluate.js";
 
 type FilterExpression =
@@ -30,7 +31,6 @@ const NOTHING: ValueResult = { kind: "nothing" };
 
 const comparisonOperators = new Set(["==", "!=", "<", "<=", ">", ">="]);
 const logicalOperators = new Set(["&&", "||"]);
-const regexCache = new Map<string, RegExp | null>();
 
 const functionsRequiringComparison = new Set(["length", "count", "value"]);
 const filterExpressionCache = new WeakMap<FilterNode, FilterExpression>();
@@ -256,79 +256,11 @@ function evaluateValue(
 }
 
 function evaluateMatch(left: ValueResult, right: ValueResult): boolean {
-  const source = resolveScalar(left);
-  const pattern = resolveScalar(right);
-  if (typeof source !== "string" || typeof pattern !== "string") {
-    return false;
-  }
-  const regex = getCachedRegex(pattern);
-  if (!regex) {
-    return false;
-  }
-  const match = regex.exec(source);
-  return match !== null && match[0] === source;
+  return iregexpMatch(resolveScalar(left), resolveScalar(right));
 }
 
 function evaluateSearch(left: ValueResult, right: ValueResult): boolean {
-  const source = resolveScalar(left);
-  const pattern = resolveScalar(right);
-  if (typeof source !== "string" || typeof pattern !== "string") {
-    return false;
-  }
-  const regex = getCachedRegex(pattern);
-  if (!regex) {
-    return false;
-  }
-  return regex.test(source);
-}
-
-function rewriteDotPattern(pattern: string): string {
-  let result = "";
-  let inClass = false;
-  let escaped = false;
-  for (let i = 0; i < pattern.length; i += 1) {
-    const char = pattern[i];
-    if (escaped) {
-      result += char;
-      escaped = false;
-      continue;
-    }
-    if (char === "\\") {
-      result += char;
-      escaped = true;
-      continue;
-    }
-    if (char === "[" && !inClass) {
-      inClass = true;
-      result += char;
-      continue;
-    }
-    if (char === "]" && inClass) {
-      inClass = false;
-      result += char;
-      continue;
-    }
-    if (char === "." && !inClass) {
-      result += "[^\\r\\n]";
-      continue;
-    }
-    result += char;
-  }
-  return result;
-}
-
-function getCachedRegex(pattern: string): RegExp | null {
-  if (regexCache.has(pattern)) {
-    return regexCache.get(pattern) ?? null;
-  }
-  try {
-    const compiled = new RegExp(rewriteDotPattern(pattern), "u");
-    regexCache.set(pattern, compiled);
-    return compiled;
-  } catch {
-    regexCache.set(pattern, null);
-    return null;
-  }
+  return iregexpSearch(resolveScalar(left), resolveScalar(right));
 }
 
 function resolveScalar(value: ValueResult): unknown {

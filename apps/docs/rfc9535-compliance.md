@@ -284,11 +284,29 @@ await JSONPath.query('$.items[?(!@.removed)]', data);
 
 | Function | RFC | Status | Example |
 |----------|-----|--------|---------|
-| `length()` | 2.5.1 | ✅ | `@.items.length()` |
-| `count()` | 2.5.2 | ✅ | `@.tags.count()` |
-| `match()` | 2.5.3 | ✅ | `@.email.match("[a-z]+")` |
-| `search()` | 2.5.4 | ✅ | `@.text.search("pattern")` |
-| `value()` | 2.5.5 | ✅ | `@.value()` |
+| `length()` | 2.5.1 | ✅ | `length(@.items) > 2` |
+| `count()` | 2.5.2 | ✅ | `count(@.tags[*]) > 1` |
+| `match()` | 2.5.3 | ✅ | `match(@.email, "[a-z]+@example\\.com")` |
+| `search()` | 2.5.4 | ✅ | `search(@.text, "pattern")` |
+| `value()` | 2.5.5 | ✅ | `value(@..price) < 10` |
+
+### Regular expressions in match() and search()
+
+`match()` and `search()` take I-Regexp patterns ([RFC 9485](https://www.rfc-editor.org/rfc/rfc9485)), in `filterMode: 'rfc'` and in `eval: 'safe'` expressions alike:
+
+- A pattern that is not valid I-Regexp makes the function return `false`, as RFC 9535 requires. Not part of I-Regexp: lookahead and lookbehind, backreferences, non-capturing and named groups (`(?:...)`, `(?<n>...)`), lazy quantifiers (`*?`), shorthand classes such as `\d`, `\w`, `\s` and `\b`, `\x`/`\u` escapes, and long category names (`\p{Letter}`; use `\p{L}`).
+- `^` and `$` are ordinary characters. `match()` always tests the whole string and `search()` any substring, so neither needs anchors. `.` matches any character except `\n` and `\r`.
+- Patterns are run by jsonpathx's own matcher, not by the JavaScript regular expression engine. The matcher simulates the pattern's automaton one character at a time, so the time to test a string grows linearly with the string's length times the size of the pattern, whatever the pattern looks like.
+- A pattern may be at most 4,096 characters (code points) long, may nest groups at most 64 deep, and may compile to at most 256 states. Each character, class or `.` is one state whatever the size of the class, and counted repetition is expanded (`a{50}` is 50 states, `(ab){1,3}` about 9). A pattern over any of these limits makes the function return `false`.
+- Within one query, testing the same string against the same pattern again (for example one root value compared from every item of a filter, or a string revisited by nested descendant filters) reuses the earlier result.
+- **The pattern must be a string literal in the query** (`match(@.code, '[A-Z]{3}')`). A pattern taken from the document or computed (`match(@.code, @.pattern)`, `search(@, $.p)`) is refused with an error when the query starts, before any item is evaluated. This keeps the cost of regular expressions in the hands of whoever writes the query. To allow such patterns for documents you trust, set `allowDynamicRegex`:
+
+  ```typescript
+  JSONPath({ path: '$.items[?match(@.code, @.pattern)]', json, filterMode: 'rfc', allowDynamicRegex: true });
+  ```
+
+  This is a deviation from RFC 9535, which allows any value as the pattern: with the default settings, the compliance-suite cases that read the pattern from the document fail. Do not set `allowDynamicRegex` for untrusted documents.
+- The tested string may be at most 65,536 UTF-16 code units long; for a longer string the function returns `false`.
 
 **Test Coverage**: ✅ `tests/rfc9535/standard-functions.test.ts`
 
