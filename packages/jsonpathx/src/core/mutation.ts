@@ -213,6 +213,43 @@ function compareKeysDescending(a: PathKey[], b: PathKey[]): number {
   return b.length - a.length;
 }
 
+type Location = { parent: any; key: string | number };
+
+/**
+ * Applies a change to every target, innermost node and highest array index first,
+ * so that changing one selected node never moves or replaces another selected node
+ * that is still to be changed (for example a selected node inside a selected array).
+ * Returns the paths of the targets that were changed, in query order.
+ */
+function applyInnermostFirst(
+  workingData: unknown,
+  targets: Target[],
+  apply: (location: Location, target: Target) => boolean
+): string[] {
+  const order = targets.map((_, index) => index);
+  order.sort((a, b) => compareKeysDescending(targets[a]!.keys, targets[b]!.keys) || a - b);
+  const applied: boolean[] = new Array(targets.length).fill(false);
+  for (const index of order) {
+    const target = targets[index]!;
+    const location = navigateToPath(workingData as any, target.keys, false);
+    if (location) {
+      applied[index] = apply(location, target);
+    }
+  }
+  return targets.filter((_, index) => applied[index]).map((target) => target.path);
+}
+
+/** createPath: builds a singular path that matched nothing and writes the value. */
+function createAt(workingData: unknown, path: string, value: unknown): boolean {
+  const keys = singularPathKeys(path);
+  const location = keys ? navigateToPath(workingData as any, keys, true) : null;
+  if (!location) {
+    return false;
+  }
+  writeOwn(location.parent, location.key, value);
+  return true;
+}
+
 export async function set(
   data: unknown,
   path: string,
@@ -224,25 +261,15 @@ export async function set(
   const workingData = immutable ? deepClone(data) : data;
 
   const targets = resolveTargets(workingData, path, options);
-  const modifiedPaths: string[] = [];
 
   if (targets.length === 0 && options.createPath) {
-    const keys = singularPathKeys(path);
-    const location = keys ? navigateToPath(workingData as any, keys, true) : null;
-    if (location) {
-      writeOwn(location.parent, location.key, value);
-      modifiedPaths.push(path);
-    }
-  } else {
-    for (const target of targets) {
-      const location = navigateToPath(workingData as any, target.keys, false);
-      if (!location) {
-        continue;
-      }
-      writeOwn(location.parent, location.key, value);
-      modifiedPaths.push(target.path);
-    }
+    const created = createAt(workingData, path, value);
+    return { data: workingData, modified: created ? 1 : 0, paths: created ? [path] : [] };
   }
+  const modifiedPaths = applyInnermostFirst(workingData, targets, (location) => {
+    writeOwn(location.parent, location.key, value);
+    return true;
+  });
 
   return { data: workingData, modified: modifiedPaths.length, paths: modifiedPaths };
 }
@@ -254,19 +281,24 @@ export async function update(
   options: MutationOptions = {}
 ): Promise<MutationResult> {
   assertSafePath(path);
-  const targets = resolveTargets(data, path, options);
-  const updated = await set(data, path, undefined, options);
-  const workingData = updated.data;
-  const modifiedPaths: string[] = [];
+  const immutable = options.immutable !== false;
+  const workingData = immutable ? deepClone(data) : data;
+  // Resolved on the working copy: in immutable mode the updater never receives a
+  // reference into the caller's input.
+  const targets = resolveTargets(workingData, path, options);
 
-  for (const target of targets) {
-    const location = navigateToPath(workingData as any, target.keys, false);
-    if (!location) {
-      continue;
+  if (targets.length === 0) {
+    if (options.createPath) {
+      // As before: the path is created with an undefined value and nothing is reported.
+      createAt(workingData, path, undefined);
     }
-    writeOwn(location.parent, location.key, updater(target.value));
-    modifiedPaths.push(target.path);
+    return { data: workingData, modified: 0, paths: [] };
   }
+  // Innermost first: an updater sees a selected node's selected descendants already updated.
+  const modifiedPaths = applyInnermostFirst(workingData, targets, (location, target) => {
+    writeOwn(location.parent, location.key, updater(target.value));
+    return true;
+  });
 
   return { data: workingData, modified: modifiedPaths.length, paths: modifiedPaths };
 }
@@ -334,27 +366,21 @@ export async function insert(
   options: MutationOptions & { position?: "start" | "end" } = {}
 ): Promise<MutationResult> {
   assertSafePath(path);
-  const targets = resolveTargets(data, path, options);
   const immutable = options.immutable !== false;
   const workingData = immutable ? deepClone(data) : data;
-  const modifiedPaths: string[] = [];
-
-  for (const target of targets) {
-    const location = navigateToPath(workingData as any, target.keys, false);
-    if (!location) {
-      continue;
-    }
+  const targets = resolveTargets(workingData, path, options);
+  const modifiedPaths = applyInnermostFirst(workingData, targets, (location) => {
     const array = hasOwnKey(location.parent, location.key) ? location.parent[location.key] : undefined;
     if (!Array.isArray(array)) {
-      continue;
+      return false;
     }
     if (options.position === "start") {
       array.unshift(value);
     } else {
       array.push(value);
     }
-    modifiedPaths.push(target.path);
-  }
+    return true;
+  });
 
   return { data: workingData, modified: modifiedPaths.length, paths: modifiedPaths };
 }

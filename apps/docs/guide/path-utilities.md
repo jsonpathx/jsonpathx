@@ -180,11 +180,15 @@ console.log(path1);  // '$.store.books[0].title'
 
 // With special characters
 const path2 = PathUtils.build(['users', 'first name', 'email']);
-console.log(path2);  // '$["users"]["first name"]["email"]'
+console.log(path2);  // "$.users['first name'].email"
 
 // With wildcards
 const path3 = PathUtils.build(['items', '*', 'price']);
 console.log(path3);  // '$.items[*].price'
+
+// Quotes and backslashes in names are escaped
+const path4 = PathUtils.build(['it\'s']);
+console.log(path4);  // "$['it\\'s']"
 ```
 
 ### `append()`
