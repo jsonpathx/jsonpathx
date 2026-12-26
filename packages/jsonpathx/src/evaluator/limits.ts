@@ -3,10 +3,10 @@ export const DEFAULT_MAX_DEPTH = 1000;
 
 /**
  * Default for the `maxWork` option: nodes that queries inside filters may visit in one
- * query call. Measured so that the slowest known query that reaches it stops in about
- * one second on a current laptop (under the two-second goal).
+ * query call. The slowest known query that reaches it stops in under half a second on
+ * a current laptop (the goal is under two seconds, also under load).
  */
-export const DEFAULT_MAX_WORK = 12_000_000;
+export const DEFAULT_MAX_WORK = 8_000_000;
 
 export type LimitOption = "maxDepth" | "maxWork";
 
@@ -82,6 +82,20 @@ export function withWorkBudget<A, T>(maxWork: number, evaluate: (input: A) => T,
  * of a string (comparing, searching, converting). Shorter strings are free.
  */
 export const CHARS_PER_WORK_UNIT = 64;
+
+/**
+ * Work units for each node a query inside a filter produces (its start node, the nodes
+ * its selectors pick and the nodes `..` walks). Produced nodes are held until the next
+ * step, so this also bounds memory: at the default at most DEFAULT_MAX_WORK / NODE_WORK
+ * nodes (4 million, well within a 512 MB heap).
+ */
+export const NODE_WORK = 2;
+
+/**
+ * Work units for one member of an object counted by length(), or one pair of members
+ * compared by ==: measured at about twice the cost of a node visit.
+ */
+export const MEMBER_WORK = 2;
 
 /** Charges a step that reads `length` characters (free below CHARS_PER_WORK_UNIT). */
 export function chargeChars(length: number): void {

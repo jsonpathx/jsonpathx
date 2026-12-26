@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { JSONPath, JSONPathLimitError, query, querySync, set, streamArray } from "../../src/index.js";
 import { DEFAULT_MAX_WORK } from "../../src/evaluator/limits.js";
 
@@ -132,24 +134,24 @@ test("maxWork: wildcards, slices and unions inside filters are charged", () => {
 });
 
 test("maxWork: the count is the nodes visited by queries inside filters", () => {
-  // The top-level filter has one target ([1, 2, 3]); its query `@[*]` visits its start
-  // node and three members: four nodes.
+  // The top-level filter has one target ([1, 2, 3]); its query `@[*]` produces its start
+  // node and three members: four nodes, at NODE_WORK (2) units each.
   const doc = { a: [1, 2, 3] };
   for (const mode of filterModes) {
-    assert.deepStrictEqual(JSONPath({ ...mode.options, path: "$[?@[*]]", json: doc, maxWork: 4 }), [[1, 2, 3]]);
-    assert.throws(() => JSONPath({ ...mode.options, path: "$[?@[*]]", json: doc, maxWork: 3 }), isWorkLimit(3));
+    assert.deepStrictEqual(JSONPath({ ...mode.options, path: "$[?@[*]]", json: doc, maxWork: 8 }), [[1, 2, 3]]);
+    assert.throws(() => JSONPath({ ...mode.options, path: "$[?@[*]]", json: doc, maxWork: 7 }), isWorkLimit(7));
   }
 });
 
 test("maxWork: one budget per query call, shared by all filters of the query", () => {
   const doc = { a: [1, 2, 3], b: [4, 5, 6] };
-  // Two targets, each visiting four nodes: eight in all.
+  // Two targets, each producing four nodes (eight units): sixteen in all.
   for (const mode of filterModes) {
-    assert.equal((JSONPath({ ...mode.options, path: "$[?@[*]]", json: doc, maxWork: 8 }) as unknown[]).length, 2);
-    assert.throws(() => JSONPath({ ...mode.options, path: "$[?@[*]]", json: doc, maxWork: 7 }), isWorkLimit(7));
+    assert.equal((JSONPath({ ...mode.options, path: "$[?@[*]]", json: doc, maxWork: 16 }) as unknown[]).length, 2);
+    assert.throws(() => JSONPath({ ...mode.options, path: "$[?@[*]]", json: doc, maxWork: 15 }), isWorkLimit(15));
     // Each call starts with a full budget.
     for (let i = 0; i < 3; i += 1) {
-      assert.equal((JSONPath({ ...mode.options, path: "$[?@[*]]", json: doc, maxWork: 8 }) as unknown[]).length, 2);
+      assert.equal((JSONPath({ ...mode.options, path: "$[?@[*]]", json: doc, maxWork: 16 }) as unknown[]).length, 2);
     }
   }
 });
@@ -188,7 +190,7 @@ test("maxWork option: custom value, Infinity, and invalid values", async () => {
   }
   assert.deepStrictEqual(JSONPath({ path: "$.a", json: sixKeys, maxWork: 1 }), [1]);
   assert.deepStrictEqual(JSONPath({ path: "$.a", json: sixKeys, maxWork: Infinity }), [1]);
-  assert.equal(DEFAULT_MAX_WORK, 12_000_000);
+  assert.equal(DEFAULT_MAX_WORK, 8_000_000);
 });
 
 test("maxWork: ignoreEvalErrors does not hide the limit", () => {
@@ -199,8 +201,8 @@ test("maxWork: ignoreEvalErrors does not hide the limit", () => {
       mode.name
     );
     assert.throws(
-      () => JSONPath({ ...mode.options, path: "$[?@[*]]", json: { a: [1, 2, 3] }, maxWork: 3, ignoreEvalErrors: true }),
-      isWorkLimit(3),
+      () => JSONPath({ ...mode.options, path: "$[?@[*]]", json: { a: [1, 2, 3] }, maxWork: 7, ignoreEvalErrors: true }),
+      isWorkLimit(7),
       mode.name
     );
   }
@@ -210,17 +212,17 @@ test("maxWork: every entry point applies it (querySync, cache, mutation)", async
   const path = nestedRootFilters(28);
   assert.throws(() => querySync(path, sixKeys), isWorkLimit(DEFAULT_MAX_WORK));
   assert.throws(() => querySync(path, sixKeys, { enableCache: true }), isWorkLimit(DEFAULT_MAX_WORK));
-  assert.throws(() => querySync("$[?@[*]]", { a: [1, 2, 3] }, { maxWork: 3, filterMode: "rfc" }), isWorkLimit(3));
+  assert.throws(() => querySync("$[?@[*]]", { a: [1, 2, 3] }, { maxWork: 7, filterMode: "rfc" }), isWorkLimit(7));
   await assert.rejects(set(structuredClone(sixKeys), path, 0), isWorkLimit(DEFAULT_MAX_WORK));
-  await assert.rejects(set({ a: [1, 2, 3] }, "$[?@[*]]", 0, { maxWork: 3 }), isWorkLimit(3));
-  const changed = await set({ a: [1, 2, 3] }, "$[?@[*]]", 0, { maxWork: 4 });
+  await assert.rejects(set({ a: [1, 2, 3] }, "$[?@[*]]", 0, { maxWork: 7 }), isWorkLimit(7));
+  const changed = await set({ a: [1, 2, 3] }, "$[?@[*]]", 0, { maxWork: 8 });
   assert.deepStrictEqual(changed.data, { a: 0 });
 });
 
 test("maxWork: async and streaming calls each get their own budget, also when interleaved", async () => {
   const doc = { a: [1, 2, 3] };
   // Two streams over the same items run interleaved on the event loop; each item is one
-  // query call with its own budget of 4.
+  // query call with its own budget of 8.
   const items = Array.from({ length: 20 }, () => doc);
   const collect = async (maxWork: number) => {
     const out: unknown[] = [];
@@ -229,14 +231,14 @@ test("maxWork: async and streaming calls each get their own budget, also when in
     }
     return out;
   };
-  const [first, second] = await Promise.all([collect(4), collect(4)]);
+  const [first, second] = await Promise.all([collect(8), collect(8)]);
   assert.equal(first.length, 20);
   assert.equal(second.length, 20);
-  await assert.rejects(Promise.all([collect(4), collect(3)]), isWorkLimit(3));
+  await assert.rejects(Promise.all([collect(8), collect(7)]), isWorkLimit(7));
   const results = await Promise.all([
-    query("$[?@[*]]", doc, { maxWork: 4 }),
-    query("$[?@[*]]", doc, { maxWork: 4 }),
-    query("$[?@[*]]", doc, { maxWork: 4 })
+    query("$[?@[*]]", doc, { maxWork: 8 }),
+    query("$[?@[*]]", doc, { maxWork: 8 }),
+    query("$[?@[*]]", doc, { maxWork: 8 })
   ]);
   assert.deepStrictEqual(results, [[[1, 2, 3]], [[1, 2, 3]], [[1, 2, 3]]]);
 });
@@ -247,9 +249,9 @@ test("maxWork: a query started from a callback has its own budget and leaves the
   const outer = JSONPath({
     path: "$[?@[*]]",
     json: doc,
-    maxWork: 8,
+    maxWork: 16,
     callback: () => {
-      inner = JSONPath({ path: "$[?@[*]]", json: doc, maxWork: 8 });
+      inner = JSONPath({ path: "$[?@[*]]", json: doc, maxWork: 16 });
     }
   }) as unknown[];
   assert.equal(outer.length, 2);
@@ -259,11 +261,11 @@ test("maxWork: a query started from a callback has its own budget and leaves the
 test("maxWork: result types and paths do not change what is charged", () => {
   for (const resultType of ["value", "path", "pointer", "parent", "parentProperty", "all"] as const) {
     assert.throws(
-      () => JSONPath({ path: "$[?@[*]]", json: { a: [1, 2, 3] }, maxWork: 3, resultType }),
-      isWorkLimit(3),
+      () => JSONPath({ path: "$[?@[*]]", json: { a: [1, 2, 3] }, maxWork: 7, resultType }),
+      isWorkLimit(7),
       resultType
     );
-    assert.doesNotThrow(() => JSONPath({ path: "$[?@[*]]", json: { a: [1, 2, 3] }, maxWork: 4, resultType }), resultType);
+    assert.doesNotThrow(() => JSONPath({ path: "$[?@[*]]", json: { a: [1, 2, 3] }, maxWork: 8, resultType }), resultType);
   }
 });
 
@@ -472,3 +474,24 @@ test("maxWork: eval 'safe' expressions charge string, length and array work", ()
     assert.doesNotThrow(() => JSONPath({ ...options, path, json, maxWork: Infinity }), path);
   }
 });
+
+// --- Fan-out is charged before it is built ------------------------------------------------
+
+const fanOutFixture = fileURLToPath(new URL("./max-work-fan-out.fixture.ts", import.meta.url));
+
+for (const name of ["index-unions", "wildcard-unions", "descendant-union"]) {
+  test(`maxWork: ${name} inside a filter ends with a limit error within a 512 MB heap`, () => {
+    for (const mode of ["default", "rfc"]) {
+      const child = spawnSync(
+        process.execPath,
+        ["--max-old-space-size=512", "--import", "tsx", fanOutFixture, name, mode],
+        { encoding: "utf8", timeout: 60_000, cwd: fileURLToPath(new URL("../..", import.meta.url)) }
+      );
+      assert.equal(child.status, 0, `${name} ${mode}: exit ${child.status} ${child.signal ?? ""} ${child.stderr.slice(-500)}`);
+      const outcome = JSON.parse(child.stdout.trim().split("\n").pop() as string);
+      assert.equal(outcome.option, "maxWork", `${name} ${mode}: ${child.stdout}`);
+      assert.equal(outcome.limit, DEFAULT_MAX_WORK);
+      assert.ok(outcome.ms < REFUSAL_TIME_BOUND_MS, `${name} ${mode}: took ${outcome.ms} ms`);
+    }
+  });
+}

@@ -117,12 +117,12 @@ See [Sandbox and Safe Evaluation](https://jsonpathx.github.io/jsonpathx/core/SAN
 
 ### Limits 🛡️
 
-Queries on untrusted documents or from untrusted users cannot run away. Past a limit the query throws a `JSONPathLimitError` (with `option` and `limit`), which `ignoreEvalErrors` does not hide:
+Two limits bound what a query may do on untrusted documents or for untrusted users: how deep `..` walks, and how much work filters do (queries inside filters, comparisons, functions). Selectors in the query's own path are not counted by `maxWork`, so a query such as `$[0,0,0][0,0,0]` with very long unions can still select many nodes. Past a limit the query throws a `JSONPathLimitError` (with `option` and `limit`), which `ignoreEvalErrors` does not hide:
 
 | Option | Default | Limits |
 |--------|---------|--------|
 | `maxDepth` | `1000` | Levels recursive descent (`..`) may walk below the node it starts from |
-| `maxWork` | `12_000_000` | Nodes that queries inside filters (`$[?@..[?@.a]]`, `count($[*])`) may visit in one query call; plain selectors are not counted |
+| `maxWork` | `8_000_000` | Work filters may do in one query call: nodes visited by queries inside them (`$[?@..[?@.a]]`, `count($[*])`), comparisons and functions by size; selectors in the query's own path are not counted |
 
 Both take a positive integer, or `Infinity` to turn the limit off.
 

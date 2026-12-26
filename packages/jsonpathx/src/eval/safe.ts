@@ -13,7 +13,7 @@ import { contextPath, type EvalContext } from "../evaluator/context.js";
 import { BoundedCache, QUERY_CACHE_ENTRIES, QUERY_CACHE_KEY_UNITS } from "../core/bounded-cache.js";
 import { ParseError } from "../parser/errors.js";
 import { iregexpMatch, iregexpSearch } from "../filter/iregexp.js";
-import { chargeChars, chargeWork } from "../evaluator/limits.js";
+import { MEMBER_WORK, chargeChars, chargeWork } from "../evaluator/limits.js";
 
 export const MAX_SAFE_EXPRESSION_LENGTH = 4096;
 export const MAX_SAFE_EXPRESSION_DEPTH = 64;
@@ -714,7 +714,7 @@ function callBuiltin(name: string, args: unknown[]): unknown {
       }
       if (first !== null && typeof first === "object") {
         const count = Object.keys(first).length;
-        chargeWork(count);
+        chargeWork(count * MEMBER_WORK);
         return count;
       }
       return undefined;

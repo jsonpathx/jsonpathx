@@ -8,7 +8,7 @@ import {
   createParentContext,
   createSameStepContext
 } from "../evaluator/context.js";
-import { chargeChars, chargeWork, isLimitError } from "../evaluator/limits.js";
+import { MEMBER_WORK, NODE_WORK, chargeChars, chargeWork, isLimitError } from "../evaluator/limits.js";
 import { forEachDescendant } from "../evaluator/recursive.js";
 import { applySelector } from "../evaluator/selectors.js";
 import { matchesTypeSelector } from "../evaluator/types.js";
@@ -246,7 +246,7 @@ function evaluateLength(arg: ValueResult): number {
   }
   if (value && typeof value === "object") {
     const count = Object.keys(value as Record<string, unknown>).length;
-    chargeWork(count);
+    chargeWork(count * MEMBER_WORK);
     return count;
   }
   return 0;
@@ -300,7 +300,10 @@ function resolveScalar(value: ValueResult): unknown {
   return undefined;
 }
 
-/** Charges each member it compares, and long strings by length, to the work budget. */
+/**
+ * Charges each pair of members it compares (MEMBER_WORK units), the member lists of
+ * objects, and long strings by length, to the work budget.
+ */
 function isDeepEqual(left: unknown, right: unknown): boolean {
   if (typeof left === "string") {
     if (typeof right !== "string") {
@@ -327,7 +330,7 @@ function isDeepEqual(left: unknown, right: unknown): boolean {
     if (left.length !== right.length) {
       return false;
     }
-    chargeWork(left.length);
+    chargeWork(left.length * MEMBER_WORK);
     for (let i = 0; i < left.length; i += 1) {
       if (!isDeepEqual(left[i], right[i])) {
         return false;
@@ -341,10 +344,12 @@ function isDeepEqual(left: unknown, right: unknown): boolean {
     }
     const leftKeys = Object.keys(left as Record<string, unknown>);
     const rightKeys = Object.keys(right as Record<string, unknown>);
+    // Listing both sides' members, then comparing each pair.
     chargeWork(leftKeys.length + rightKeys.length);
     if (leftKeys.length !== rightKeys.length) {
       return false;
     }
+    chargeWork(leftKeys.length * MEMBER_WORK);
     for (const key of leftKeys) {
       if (!Object.prototype.hasOwnProperty.call(right, key)) {
         return false;
@@ -463,26 +468,33 @@ function isZero(value: ValueResult): boolean {
 
 /**
  * Evaluates a query inside a filter expression or function argument. Every node it
- * visits is charged to the query's work budget (the maxWork option): its start node,
- * the nodes each segment selects, the nodes `..` walks and the targets of its filters.
+ * visits is charged to the query's work budget (the maxWork option) as it is produced:
+ * its start node, the nodes each selector picks, the nodes `..` walks and the targets
+ * of its filters. Charging before a node joins the result keeps the result within the
+ * budget, so fan-out (unions repeated in a query) cannot grow it without limit.
  */
 function evaluatePath(ast: PathNode, json: unknown, options: EvalOptions): EvalContext[] {
   if (ast.type === "UnionPath") {
     return ast.paths.flatMap((path) => evaluatePath(path, json, options));
   }
   const root = json;
-  chargeWork(1);
-  let contexts: EvalContext[] = [createRootContext(json, options.parent, options.parentProperty)];
+  // Only the values of these nodes are used, so their locations are not built unless a
+  // script in the query can read them.
+  const trackPath = hasScript(ast);
+  chargeWork(NODE_WORK);
+  let contexts: EvalContext[] = [createRootContext(json, options.parent, options.parentProperty, trackPath)];
   for (const segment of ast.segments) {
-    contexts = applySegment(segment, contexts, options, root);
-    // `..` and filters charge while they walk; `$` and `@` select nothing new.
+    contexts = applySegment(segment, contexts, options, root, trackPath);
+    // Selectors, `..` and filters charge while they produce nodes; `$` and `@` produce
+    // nothing new; the rest produce at most one node per node they get.
     if (
+      segment.type !== "Child" &&
       segment.type !== "Recursive" &&
       segment.type !== "Filter" &&
       segment.type !== "Current" &&
       segment.type !== "Root"
     ) {
-      chargeWork(contexts.length);
+      chargeWork(contexts.length * NODE_WORK);
     }
     if (contexts.length === 0) {
       break;
@@ -491,19 +503,35 @@ function evaluatePath(ast: PathNode, json: unknown, options: EvalOptions): EvalC
   return contexts;
 }
 
+/** Queries that contain a script segment, which may read node locations. */
+const scriptCache = new WeakMap<PathNode, boolean>();
+
+function hasScript(ast: PathNode): boolean {
+  let result = scriptCache.get(ast);
+  if (result === undefined) {
+    result =
+      ast.type === "UnionPath"
+        ? ast.paths.some((path) => hasScript(path))
+        : ast.segments.some((segment) => segment.type === "Script");
+    scriptCache.set(ast, result);
+  }
+  return result;
+}
+
 function applySegment(
   segment: SegmentNode,
   contexts: EvalContext[],
   options: EvalOptions,
-  root: unknown
+  root: unknown,
+  trackPath: boolean
 ): EvalContext[] {
   switch (segment.type) {
     case "Root":
-      return contexts.map(() => createRootContext(root, options.parent, options.parentProperty));
+      return contexts.map(() => createRootContext(root, options.parent, options.parentProperty, trackPath));
     case "Current":
       return contexts;
     case "Child":
-      return contexts.flatMap((context) => applySelector(context, segment.selector));
+      return selectCharged(contexts, segment.selector);
     case "Recursive":
       return applyRecursive(segment, contexts, options);
     case "Filter":
@@ -527,7 +555,7 @@ function applyRecursive(segment: RecursiveNode, contexts: EvalContext[], options
     forEachDescendant(
       context,
       (descendant) => {
-        chargeWork(1);
+        chargeWork(NODE_WORK);
         descendants.push(descendant);
       },
       options
@@ -537,9 +565,34 @@ function applyRecursive(segment: RecursiveNode, contexts: EvalContext[], options
   if (!selector) {
     return descendants;
   }
-  const selected = descendants.flatMap((context) => applySelector(context, selector));
-  chargeWork(selected.length);
-  return selected;
+  return selectCharged(descendants, selector);
+}
+
+/**
+ * Applies `selector` to each context and charges every node it picks before adding it
+ * to the result. A union is applied one member at a time, so no single step builds
+ * more than one container's worth of nodes before it is charged.
+ */
+function selectCharged(contexts: EvalContext[], selector: SelectorNode): EvalContext[] {
+  const results: EvalContext[] = [];
+  const items = selector.type === "UnionSelector" ? selector.items : null;
+  for (const context of contexts) {
+    if (items === null) {
+      addCharged(results, applySelector(context, selector));
+      continue;
+    }
+    for (const item of items) {
+      addCharged(results, applySelector(context, item));
+    }
+  }
+  return results;
+}
+
+function addCharged(results: EvalContext[], selected: EvalContext[]): void {
+  chargeWork(selected.length * NODE_WORK);
+  for (const entry of selected) {
+    results.push(entry);
+  }
 }
 
 /**
