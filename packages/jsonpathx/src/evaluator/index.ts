@@ -10,7 +10,7 @@ import { QueryCache, getGlobalCache, isGlobalCacheEnabled } from "../core/cache.
 import { assertLiteralRegexPatterns } from "./regex-policy.js";
 import { withRegexMemo } from "../filter/iregexp.js";
 import { BoundedCache, QUERY_CACHE_ENTRIES, QUERY_CACHE_KEY_UNITS } from "../core/bounded-cache.js";
-import { resolveMaxDepth } from "./limits.js";
+import { resolveMaxDepth, resolveMaxWork, withWorkBudget } from "./limits.js";
 
 export type CallbackType = "value" | "property";
 
@@ -103,9 +103,10 @@ export function evaluateContexts(path: string, data: unknown, options: QueryOpti
     resolveMaxDepth(options.maxDepth);
   }
   assertLiteralRegexPatterns(path, options, parsedQuery);
+  const maxWork = resolveMaxWork(options.maxWork);
   // A result type other than "value" makes the evaluator track key arrays.
   const evalOptions: QueryOptions = { ...options, resultType: "all" };
-  return withRegexMemo(() => getCompiled(path)(data, evalOptions));
+  return withRegexMemo(() => withWorkBudget(maxWork, (json) => getCompiled(path)(json, evalOptions), data));
 }
 
 function getCompiled(path: string): CompiledPath {
@@ -153,8 +154,9 @@ export function JSONPath(options: JSONPathOptions): unknown {
   if (options.maxDepth !== undefined) {
     resolveMaxDepth(options.maxDepth);
   }
+  const maxWork = resolveMaxWork(options.maxWork);
   assertLiteralRegexPatterns(options.path, options, parsedQuery);
-  return withRegexMemo(() => runJSONPath(options));
+  return withRegexMemo(() => withWorkBudget(maxWork, runJSONPath, options));
 }
 
 function runJSONPath(options: JSONPathOptions): unknown {

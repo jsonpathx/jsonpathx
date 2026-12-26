@@ -90,6 +90,7 @@ interface QueryOptions {
   callback?: CallbackFunction;
   maxParentChainDepth?: number;
   maxDepth?: number;
+  maxWork?: number;
   enableCache?: boolean;
   wrap?: boolean;
   flatten?: boolean | number;

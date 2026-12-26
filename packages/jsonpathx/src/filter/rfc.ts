@@ -8,8 +8,8 @@ import {
   createParentContext,
   createSameStepContext
 } from "../evaluator/context.js";
-import { isLimitError } from "../evaluator/limits.js";
-import { collectDescendants } from "../evaluator/recursive.js";
+import { chargeChars, chargeWork, isLimitError } from "../evaluator/limits.js";
+import { forEachDescendant } from "../evaluator/recursive.js";
 import { applySelector } from "../evaluator/selectors.js";
 import { matchesTypeSelector } from "../evaluator/types.js";
 import { evaluateExpression as evaluateScript } from "../eval/index.js";
@@ -245,7 +245,9 @@ function evaluateLength(arg: ValueResult): number {
     return value.length;
   }
   if (value && typeof value === "object") {
-    return Object.keys(value as Record<string, unknown>).length;
+    const count = Object.keys(value as Record<string, unknown>).length;
+    chargeWork(count);
+    return count;
   }
   return 0;
 }
@@ -298,7 +300,17 @@ function resolveScalar(value: ValueResult): unknown {
   return undefined;
 }
 
+/** Charges each member it compares, and long strings by length, to the work budget. */
 function isDeepEqual(left: unknown, right: unknown): boolean {
+  if (typeof left === "string") {
+    if (typeof right !== "string") {
+      return false;
+    }
+    if (left.length === right.length) {
+      chargeChars(left.length);
+    }
+    return left === right;
+  }
   if (Object.is(left, right)) {
     return true;
   }
@@ -315,6 +327,7 @@ function isDeepEqual(left: unknown, right: unknown): boolean {
     if (left.length !== right.length) {
       return false;
     }
+    chargeWork(left.length);
     for (let i = 0; i < left.length; i += 1) {
       if (!isDeepEqual(left[i], right[i])) {
         return false;
@@ -328,6 +341,7 @@ function isDeepEqual(left: unknown, right: unknown): boolean {
     }
     const leftKeys = Object.keys(left as Record<string, unknown>);
     const rightKeys = Object.keys(right as Record<string, unknown>);
+    chargeWork(leftKeys.length + rightKeys.length);
     if (leftKeys.length !== rightKeys.length) {
       return false;
     }
@@ -424,6 +438,7 @@ function compareValues(
   }
 
   if (typeof leftValue === "string" && typeof rightValue === "string") {
+    chargeChars(Math.min(leftValue.length, rightValue.length));
     if (operator === "<") return leftValue < rightValue;
     if (operator === "<=") return leftValue <= rightValue;
     if (operator === ">") return leftValue > rightValue;
@@ -446,14 +461,29 @@ function isZero(value: ValueResult): boolean {
   return value.kind === "scalar" && value.value === 0;
 }
 
+/**
+ * Evaluates a query inside a filter expression or function argument. Every node it
+ * visits is charged to the query's work budget (the maxWork option): its start node,
+ * the nodes each segment selects, the nodes `..` walks and the targets of its filters.
+ */
 function evaluatePath(ast: PathNode, json: unknown, options: EvalOptions): EvalContext[] {
   if (ast.type === "UnionPath") {
     return ast.paths.flatMap((path) => evaluatePath(path, json, options));
   }
   const root = json;
+  chargeWork(1);
   let contexts: EvalContext[] = [createRootContext(json, options.parent, options.parentProperty)];
   for (const segment of ast.segments) {
     contexts = applySegment(segment, contexts, options, root);
+    // `..` and filters charge while they walk; `$` and `@` select nothing new.
+    if (
+      segment.type !== "Recursive" &&
+      segment.type !== "Filter" &&
+      segment.type !== "Current" &&
+      segment.type !== "Root"
+    ) {
+      chargeWork(contexts.length);
+    }
     if (contexts.length === 0) {
       break;
     }
@@ -492,13 +522,31 @@ function applySegment(
 }
 
 function applyRecursive(segment: RecursiveNode, contexts: EvalContext[], options: EvalOptions) {
-  const descendants = contexts.flatMap((context) => collectDescendants(context, options));
+  const descendants: EvalContext[] = [];
+  for (const context of contexts) {
+    forEachDescendant(
+      context,
+      (descendant) => {
+        chargeWork(1);
+        descendants.push(descendant);
+      },
+      options
+    );
+  }
   const selector = segment.selector;
   if (!selector) {
     return descendants;
   }
-  return descendants.flatMap((context) => applySelector(context, selector));
+  const selected = descendants.flatMap((context) => applySelector(context, selector));
+  chargeWork(selected.length);
+  return selected;
 }
+
+/**
+ * Work units for one target of a filter inside a query: the target is created and the
+ * filter expression runs for it, which costs about two plain node visits.
+ */
+const FILTER_TARGET_WORK = 2;
 
 function applyFilter(
   segment: FilterNode,
@@ -509,6 +557,7 @@ function applyFilter(
   const expr = parsedFilter(segment);
   return contexts.flatMap((context) => {
     const targets = expandFilterTargets(context);
+    chargeWork(targets.length * FILTER_TARGET_WORK);
     const matches: EvalContext[] = [];
     for (const target of targets) {
       try {

@@ -115,6 +115,17 @@ JavaScript-style filters (`@.title.startsWith('M')`, `===`, `@path`, `@parent`, 
 
 See [Sandbox and Safe Evaluation](https://jsonpathx.github.io/jsonpathx/core/SANDBOX).
 
+### Limits 🛡️
+
+Queries on untrusted documents or from untrusted users cannot run away. Past a limit the query throws a `JSONPathLimitError` (with `option` and `limit`), which `ignoreEvalErrors` does not hide:
+
+| Option | Default | Limits |
+|--------|---------|--------|
+| `maxDepth` | `1000` | Levels recursive descent (`..`) may walk below the node it starts from |
+| `maxWork` | `12_000_000` | Nodes that queries inside filters (`$[?@..[?@.a]]`, `count($[*])`) may visit in one query call; plain selectors are not counted |
+
+Both take a positive integer, or `Infinity` to turn the limit off.
+
 ## Extended Syntax ➕
 
 jsonpathx implements all RFC 9535 features plus jsonpath-plus extensions like:
