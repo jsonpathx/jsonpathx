@@ -525,7 +525,7 @@ type EvalMode = false | 'native' | 'safe';
 
 **Values:**
 
-- `false` - No evaluation (default)
+- `false` - No evaluation (default). Standard RFC 9535 filters still run, as with `filterMode: 'rfc'`; JavaScript-style filters and scripts throw
 - `'safe'` - Restricted expression grammar, interpreted; sandbox values and functions by name. See [Sandbox and Safe Evaluation](../core/SANDBOX.md#safe-evaluation-grammar)
 - `'native'` - Expressions run as JavaScript. Not sandboxed: trusted paths only
 

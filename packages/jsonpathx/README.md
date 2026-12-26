@@ -98,6 +98,23 @@ await JSONPath.query('$.items[?(@string())]', mixedData);
 await JSONPath.query('$.items[?(@scalar())]', mixedData);
 ```
 
+### Filters and Evaluation 🔍
+
+Standard RFC 9535 filters run with the default options; nothing is evaluated as JavaScript:
+
+```typescript
+await JSONPath.query('$.store.book[?@.price < 10].title', data);
+await JSONPath.query("$.store.book[?match(@.title, 'M.*')]", data);
+```
+
+JavaScript-style filters (`@.title.startsWith('M')`, `===`, `@path`, `@parent`, `@property`, `@root`, sandbox names) and scripts (`[(@.length-1)]`) need the `eval` option and otherwise throw `Evaluation is disabled`:
+
+- `filterMode: 'rfc'` reads every filter as an RFC 9535 filter (no `eval` needed).
+- `eval: 'safe'` runs JavaScript-style expressions with a restricted interpreter; use it when paths may come from users.
+- `eval: 'native'` runs them as JavaScript (`new Function`). It is not sandboxed: use it only for paths you write yourself. Apps with a strict Content Security Policy (no `'unsafe-eval'`) must not use `eval: 'native'`; the default and `'safe'` modes never generate code.
+
+See [Sandbox and Safe Evaluation](https://jsonpathx.github.io/jsonpathx/core/SANDBOX).
+
 ## Extended Syntax ➕
 
 jsonpathx implements all RFC 9535 features plus jsonpath-plus extensions like:

@@ -11,6 +11,15 @@ export type EvalPolicy = {
   ignoreEvalErrors?: boolean;
 };
 
+/**
+ * Thrown for a filter or script that needs evaluation while eval is off. Standard RFC
+ * 9535 filters do not reach it in the default filter mode: they run without eval.
+ */
+export const EVAL_DISABLED_MESSAGE =
+  "Evaluation is disabled (eval: false): this expression is not a standard RFC 9535 filter. " +
+  "Set eval to 'safe' (or 'native' for trusted paths only) to run it, or write it as a " +
+  "standard filter, which runs without eval; filterMode 'rfc' reads every filter as one.";
+
 type NativeFunction = { fn: Function; usesPath: boolean };
 
 const evalCache = new BoundedCache<NativeFunction>("native expression", QUERY_CACHE_ENTRIES, QUERY_CACHE_KEY_UNITS);
@@ -30,7 +39,7 @@ export function evaluateExpression(
     throw new Error("Evaluation is disabled (preventEval)");
   }
   if (policy.eval !== "native" && policy.eval !== "safe") {
-    throw new Error("Evaluation is disabled (eval: false)");
+    throw new Error(EVAL_DISABLED_MESSAGE);
   }
   if (policy.eval === "safe") {
     // Interpreted with a restricted grammar; never compiled to JavaScript.

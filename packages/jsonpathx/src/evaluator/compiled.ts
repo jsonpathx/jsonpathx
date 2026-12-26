@@ -26,7 +26,7 @@ import { applySelector } from "./selectors.js";
 import { matchesTypeSelector } from "./types.js";
 import { evaluateExpression, normalizeEvalExpression } from "../eval/index.js";
 import type { EvalOptions } from "./evaluate.js";
-import { evaluateFilterExpression, parsedFilter } from "../filter/rfc.js";
+import { evaluateFilterExpression, parsedFilter, standardFilter, usesStandardFallback } from "../filter/rfc.js";
 
 export type CompiledPath = ((json: unknown, options: EvalOptions) => EvalContext[]) & {
   runValues?: (json: unknown, options: EvalOptions) => unknown[] | null;
@@ -361,10 +361,13 @@ function buildFilterRunner(segment: FilterNode): SegmentRunner {
   const canEvalFast = !segment.expression.includes("@path");
   let nativeEval: ((...args: unknown[]) => unknown) | null = null;
   let nativeUsesPath = false;
-  return (contexts, options, root) =>
-    contexts.flatMap((context) => {
-      if (options.filterMode === "rfc") {
-        const rfcExpression = parsedFilter(segment);
+  return (contexts, options, root) => {
+    // With eval off, a standard RFC 9535 filter runs as in filterMode 'rfc'; any other
+    // filter goes on to the evaluation below, which refuses it.
+    const standard = usesStandardFallback(options) ? standardFilter(segment) : null;
+    return contexts.flatMap((context) => {
+      if (options.filterMode === "rfc" || standard) {
+        const rfcExpression = standard ?? parsedFilter(segment);
         const targets = expandFilterTargets(context);
         const matches: EvalContext[] = [];
         for (const target of targets) {
@@ -505,6 +508,7 @@ function buildFilterRunner(segment: FilterNode): SegmentRunner {
       }
       return matches;
     });
+  };
 }
 
 function buildScriptRunner(segment: ScriptNode): SegmentRunner {

@@ -1,4 +1,4 @@
-import type { FilterNode, PathNode, RecursiveNode, ScriptNode, SegmentNode, TypeSelectorNode } from "../ast/index.js";
+import type { FilterNode, PathNode, RecursiveNode, ScriptNode, SegmentNode, SelectorNode, TypeSelectorNode } from "../ast/index.js";
 import { parsePath } from "../parser/index.js";
 import { ParseError } from "../parser/errors.js";
 import type { EvalContext } from "../evaluator/context.js";
@@ -680,6 +680,107 @@ export function parsedFilter(segment: FilterNode): FilterExpression {
     filterExpressionCache.set(segment, { error });
     throw error;
   }
+}
+
+/**
+ * True when standard RFC 9535 filters run without eval: eval is off (neither 'native'
+ * nor 'safe'), preventEval is not set and filterMode is the default JavaScript style.
+ */
+export function usesStandardFallback(options: EvalOptions): boolean {
+  return (
+    options.eval !== "native" &&
+    options.eval !== "safe" &&
+    !options.preventEval &&
+    options.filterMode !== "rfc" &&
+    options.filterMode !== "xpath"
+  );
+}
+
+/** Results of standardFilter, so each filter is checked at most once. */
+const standardFilterCache = new WeakMap<FilterNode, FilterExpression | null>();
+
+/**
+ * The parsed expression of a filter when its text is a standard RFC 9535 filter, or
+ * null when it is not. Used to run filters without eval when eval is off: a filter
+ * that does not parse (any error, the nesting cap included) or that uses a query
+ * outside the standard is left to the old path, which refuses it.
+ *
+ * The filter parser reads the queries inside a filter with the jsonpath-plus parser,
+ * which accepts `@path`, `@parent`, `@property`, `@root` and `$name` as `@.path` and
+ * so on. Those names mean something else in JavaScript-style filters, so a query must
+ * start with `@` or `$` followed by `.`, `[` or nothing, and contain only standard
+ * segments; filters inside it are checked the same way.
+ */
+export function standardFilter(segment: FilterNode): FilterExpression | null {
+  const cached = standardFilterCache.get(segment);
+  if (cached !== undefined) {
+    return cached;
+  }
+  let result: FilterExpression | null = null;
+  try {
+    const expr = parsedFilter(segment);
+    result = isStandardExpression(expr) ? expr : null;
+  } catch {
+    result = null;
+  }
+  standardFilterCache.set(segment, result);
+  return result;
+}
+
+function isStandardExpression(expr: FilterExpression): boolean {
+  switch (expr.type) {
+    case "Path":
+      return isStandardQuery(expr.path, expr.ast);
+    case "Function":
+      return expr.args.every((arg) => isStandardExpression(arg));
+    case "Unary":
+      return isStandardExpression(expr.expr);
+    case "Binary":
+      return isStandardExpression(expr.left) && isStandardExpression(expr.right);
+    default:
+      return true;
+  }
+}
+
+function isStandardQuery(source: string, ast: PathNode): boolean {
+  const next = source[1];
+  if (next !== undefined && next !== "." && next !== "[") {
+    return false;
+  }
+  if (ast.type !== "Path") {
+    return false;
+  }
+  for (const segment of ast.segments) {
+    switch (segment.type) {
+      case "Root":
+      case "Current":
+        continue;
+      case "Child":
+      case "Recursive":
+        if (segment.selector && !isStandardSelector(segment.selector)) {
+          return false;
+        }
+        continue;
+      case "Filter":
+        // Nesting is bounded: parsedFilter refuses filters past MAX_FILTER_NESTING.
+        if (standardFilter(segment) === null) {
+          return false;
+        }
+        continue;
+      default:
+        // Scripts, `^`, `~` and type selectors are jsonpath-plus extensions.
+        return false;
+    }
+  }
+  return true;
+}
+
+function isStandardSelector(selector: SelectorNode): boolean {
+  if (selector.type === "IdentifierSelector") {
+    // Backtick names are a jsonpath-plus extension.
+    return !selector.escaped;
+  }
+  return true;
 }
 
 const nestingErrors = new WeakSet<ParseError>();
