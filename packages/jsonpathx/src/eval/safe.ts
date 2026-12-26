@@ -9,14 +9,13 @@
  * and a fixed set of string/array methods implemented below. Anything else is a parse
  * error. See docs: core/SANDBOX.md.
  */
-import type { EvalContext } from "../evaluator/context.js";
+import { contextPath, type EvalContext } from "../evaluator/context.js";
+import { BoundedCache, QUERY_CACHE_ENTRIES, QUERY_CACHE_KEY_UNITS } from "../core/bounded-cache.js";
 import { ParseError } from "../parser/errors.js";
 import { iregexpMatch, iregexpSearch } from "../filter/iregexp.js";
 
 export const MAX_SAFE_EXPRESSION_LENGTH = 4096;
 export const MAX_SAFE_EXPRESSION_DEPTH = 64;
-
-const MAX_CACHE_ENTRIES = 1000;
 
 export class SafeEvalError extends Error {
   constructor(message: string) {
@@ -79,7 +78,7 @@ const stringToLowerCase = String.prototype.toLowerCase;
 const stringToUpperCase = String.prototype.toUpperCase;
 const stringTrim = String.prototype.trim;
 
-const programCache = new Map<string, Program>();
+const programCache = new BoundedCache<Program>("safe program", QUERY_CACHE_ENTRIES, QUERY_CACHE_KEY_UNITS);
 
 // ---------------------------------------------------------------------------
 // Lexer
@@ -511,9 +510,6 @@ export function parseSafeExpression(source: string): Program {
     throw new ParseError("Safe eval: expression is nested too deeply", 0);
   }
   const program: Program = { root, names: [...parser.names], calls: [...parser.calls] };
-  if (programCache.size >= MAX_CACHE_ENTRIES) {
-    programCache.clear();
-  }
   programCache.set(source, program);
   return program;
 }
@@ -787,7 +783,7 @@ function evaluateNode(node: Node, scope: Scope): unknown {
         case "root":
           return scope.root;
         case "path":
-          return context.path;
+          return contextPath(context);
       }
       return undefined;
     }

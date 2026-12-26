@@ -62,6 +62,7 @@ interface QueryOptions {
   ignoreEvalErrors?: boolean;
   callback?: CallbackFunction;
   maxParentChainDepth?: number;
+  maxDepth?: number;
   allowDynamicRegex?: boolean;
   enableCache?: boolean;
   wrap?: boolean;
@@ -83,6 +84,7 @@ interface QueryOptions {
 | `ignoreEvalErrors` | `boolean` | `false` | Ignore errors during filter evaluation |
 | `callback` | [CallbackFunction](#callbackfunction) | `undefined` | Callback invoked for each result |
 | `maxParentChainDepth` | `number` | `Infinity` | Maximum depth for parent chain tracking |
+| `maxDepth` | `number` | `1000` | How many levels recursive descent (`..`) may walk below the node it starts from. A deeper document makes the query throw a `JSONPathLimitError` instead of exhausting the stack or the heap. A positive integer, or `Infinity` to turn the limit off; other values throw a `TypeError`. See [Recursive descent limits](../rfc9535-compliance.md#limits-of-recursive-descent) |
 | `allowDynamicRegex` | `boolean` | `false` | Allow `match()`/`search()` patterns that are not string literals in the query, for example `match(@.code, @.pattern)`. **Unsafe for untrusted documents**: whoever writes the document then chooses the regular expressions. See [RFC 9535 compliance](../rfc9535-compliance.md#regular-expressions-in-match-and-search) |
 | `enableCache` | `boolean` | `false` | Enable result caching |
 | `wrap` | `boolean` | `true` | Wrap results in an array (default behavior) |

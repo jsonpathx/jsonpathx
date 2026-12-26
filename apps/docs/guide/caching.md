@@ -6,6 +6,8 @@ Learn how to use jsonpathx's built-in caching system to optimize query performan
 
 jsonpathx includes an LRU (Least Recently Used) cache with TTL (Time To Live) support. Caching can dramatically improve performance for repeated queries, especially with expensive operations like recursive descent and complex filters.
 
+This result cache is off by default. Separately, jsonpathx always keeps compiled paths, filter expressions and regular expressions in internal caches. These are bounded, so a stream of distinct paths (for example taken from requests) cannot grow memory without limit: each holds at most 1,000 entries and 262,144 characters of keys, and drops the least recently used entries first (approximately). A path longer than that is compiled for each query and not kept.
+
 ## Quick Start
 
 ### Enable Global Cache

@@ -16,6 +16,8 @@
  * assertLiteralRegexPatterns in evaluator/regex-policy.ts).
  */
 
+import { BoundedCache } from "../core/bounded-cache.js";
+
 export const MAX_IREGEXP_INPUT = 65536;
 export const MAX_IREGEXP_STATES = 256;
 export const MAX_IREGEXP_PATTERN_LENGTH = 4096; // code points
@@ -748,8 +750,7 @@ function run(program: Program, input: string, anchored: boolean): boolean {
 
 type Compiled = { program: Program; source: string };
 
-const cache = new Map<string, Compiled | null>();
-let cachedPatternUnits = 0;
+const cache = new BoundedCache<Compiled | null>("I-Regexp", MAX_CACHE_ENTRIES, MAX_CACHE_PATTERN_UNITS);
 
 // Results of one query: pattern -> [search results, match results] by string. The same
 // pattern and string (one root value tested from every item, or a string revisited by
@@ -789,14 +790,7 @@ function compile(pattern: string): Compiled | null {
       }
     }
   }
-  if (cache.size >= MAX_CACHE_ENTRIES || cachedPatternUnits + pattern.length > MAX_CACHE_PATTERN_UNITS) {
-    cache.clear();
-    cachedPatternUnits = 0;
-  }
-  if (pattern.length <= MAX_CACHE_PATTERN_UNITS) {
-    cache.set(pattern, compiled);
-    cachedPatternUnits += pattern.length;
-  }
+  cache.set(pattern, compiled);
   return compiled;
 }
 

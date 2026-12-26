@@ -13,6 +13,16 @@ export function toPathString(path: PathKey[]): string {
   return `$${segments.join("")}`;
 }
 
+/** One segment of a normalized path: `[0]` or `['name']`. */
+export function formatPathSegment(entry: PathKey): string {
+  return typeof entry === "number" ? `[${entry}]` : `[${formatName(entry)}]`;
+}
+
+/** One reference token of a JSON Pointer, with its leading `/`. */
+export function formatPointerSegment(entry: PathKey): string {
+  return "/" + escapePointerToken(String(entry));
+}
+
 /**
  * Formats a member name as a single-quoted name selector, escaped as RFC 9535
  * normalized paths require. Every path builder in the library uses this.

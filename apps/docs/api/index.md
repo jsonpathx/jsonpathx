@@ -89,6 +89,7 @@ interface QueryOptions {
   ignoreEvalErrors?: boolean;
   callback?: CallbackFunction;
   maxParentChainDepth?: number;
+  maxDepth?: number;
   enableCache?: boolean;
   wrap?: boolean;
   flatten?: boolean | number;

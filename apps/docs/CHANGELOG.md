@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.4.0 - 2026-12-26
+
+### Added
+- **`maxDepth` option.** Recursive descent (`..`) walks at most `maxDepth` levels below the node it starts from; default 1,000. A deeper document makes the query throw the new `JSONPathLimitError` (exported, with `option` and `limit`) instead of exhausting the heap or the stack: before, `$..*` on a 100,000-deep document ended the process with an out-of-memory error that cannot be caught. `ignoreEvalErrors` does not hide the error. Set a higher value, or `Infinity`, for trusted deep documents; a value that is not a positive integer or `Infinity` throws a `TypeError`. See [Limits of recursive descent](./rfc9535-compliance.md#limits-of-recursive-descent).
+
+### Fixed
+- **Recursive descent stops at cycles.** On a live object with a cycle, `..` no longer runs until the process runs out of memory. A value that is one of its own ancestors stays a member of its parent (`$..*` lists it once at that position) but is not walked again. Only cycles are cut: a value shared by several parents is still walked under each of them, so results for documents without cycles are unchanged.
+- **Paths of deep results cost linear time.** Results share their parent's location instead of copying the whole key array at each level, and path strings and pointers are built from the parent's. With `maxDepth` raised above the depth (by default such documents now throw the limit error), `$..*` with `resultType: 'path'` took about 7 seconds on a 10,000-deep document and over 20 seconds on a 20,000-deep one; both now take milliseconds. Path, pointer and parent chain output is unchanged.
+- **Internal caches are bounded.** The caches for compiled paths, native and safe filter expressions and the `match()`/`search()` checks drop old entries (least recently used first, approximately) once they hold 1,000 entries or 262,144 characters of keys (the I-Regexp pattern cache keeps its limits and uses the same eviction). Before, the compiled-path and native-expression caches never dropped entries, so every distinct path stayed in memory (about 470 MB for 400,000 distinct paths), and the `match()`/`search()` check cache had no limit on key length.
+- **Filter nesting is capped in ordinary queries.** In `filterMode: 'rfc'` a filter nests at most 64 levels: each parenthesised group, function call, bracket (a filter or bracketed selector inside a query) and `!` adds a level. A check reads the filter text once before parsing, so in ordinary queries deeper filters are refused with a `ParseError`, giving the position where the cap is passed, instead of a `RangeError` from the call stack. Some unusual spellings, such as escapes inside backtick names, can still get past this check and reach the old behaviour: a `RangeError` from the call stack, which the caller can catch. A complete cap, enforced by the parser itself, will come in a later release. Long `&&`/`||` chains are not nesting: a filter with thousands of terms now evaluates instead of overflowing the stack.
+
+### Performance
+- **Recursive descent is slower on documents with many containers.** The cycle and depth checks cost time for every object and array that `..` walks. Measured against 0.3.2 with the repository benchmark (median of 7 separate processes per side): `$.tree..leaf` on the nested fixture -20%, `$..['sp ace']` on the unicode fixture -15%, `$..value` on the wide fixture -14%, `$..tags.featured` on the synthetic fixture -8%, `$..author` on the small fixture -7%, filters after `..` -6% to -8%. Below 32 levels the ancestors are compared one by one; deeper chains use a set, so `$..*` on a 500-deep chain runs at about half the speed of 0.3.2. Over all 48 benchmark queries the geometric mean is 98% of 0.3.2, because RFC filter queries are faster (+14% to +16%) and recursive descent over the 100 MB fixture is faster (+30%).
+
 ## 0.3.2 - 2026-12-26
 
 ### Fixed

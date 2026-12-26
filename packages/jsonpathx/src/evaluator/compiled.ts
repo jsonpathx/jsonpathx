@@ -12,8 +12,16 @@ import type {
   SelectorNode,
   TypeSelectorNode
 } from "../ast/nodes.js";
-import { createChildContext, createRootContext, type EvalContext } from "./context.js";
-import { collectDescendants, forEachDescendant } from "./recursive.js";
+import {
+  contextPath,
+  createChildContext,
+  createParentContext,
+  createRootContext,
+  createSameStepContext,
+  type EvalContext
+} from "./context.js";
+import { forEachDescendant } from "./recursive.js";
+import { isLimitError } from "./limits.js";
 import { applySelector } from "./selectors.js";
 import { matchesTypeSelector } from "./types.js";
 import { evaluateExpression, normalizeEvalExpression } from "../eval/index.js";
@@ -315,25 +323,33 @@ function requiresPathTracking(ast: PathRootNode): boolean {
 
 function buildRecursiveRunner(segment: RecursiveNode): SegmentRunner {
   if (!segment.selector) {
-    return (contexts) => {
+    return (contexts, options) => {
       const results: EvalContext[] = [];
       for (const context of contexts) {
-        forEachDescendant(context, (descendant) => {
-          results.push(descendant);
-        });
+        forEachDescendant(
+          context,
+          (descendant) => {
+            results.push(descendant);
+          },
+          options
+        );
       }
       return results;
     };
   }
-  return (contexts) => {
+  return (contexts, options) => {
     const results: EvalContext[] = [];
     for (const context of contexts) {
-      forEachDescendant(context, (descendant) => {
-        const selected = applySelector(descendant, segment.selector as SelectorNode);
-        for (const entry of selected) {
-          results.push(entry);
-        }
-      });
+      forEachDescendant(
+        context,
+        (descendant) => {
+          const selected = applySelector(descendant, segment.selector as SelectorNode);
+          for (const entry of selected) {
+            results.push(entry);
+          }
+        },
+        options
+      );
     }
     return results;
   };
@@ -343,6 +359,7 @@ function buildFilterRunner(segment: FilterNode): SegmentRunner {
   let rfcExpression: ReturnType<typeof parseFilterExpression> | null = null;
   const canEvalFast = !segment.expression.includes("@path");
   let nativeEval: ((...args: unknown[]) => unknown) | null = null;
+  let nativeUsesPath = false;
   return (contexts, options, root) =>
     contexts.flatMap((context) => {
       if (options.filterMode === "rfc") {
@@ -357,7 +374,7 @@ function buildFilterRunner(segment: FilterNode): SegmentRunner {
               matches.push(target);
             }
           } catch (error) {
-            if (options.ignoreEvalErrors) {
+            if (options.ignoreEvalErrors && !isLimitError(error)) {
               continue;
             }
             throw error;
@@ -369,7 +386,7 @@ function buildFilterRunner(segment: FilterNode): SegmentRunner {
         try {
           return evaluateExpression(segment.expression, context, root, options) ? [context] : [];
         } catch (error) {
-          if (options.ignoreEvalErrors) {
+          if (options.ignoreEvalErrors && !isLimitError(error)) {
             return [];
           }
           throw error;
@@ -384,6 +401,7 @@ function buildFilterRunner(segment: FilterNode): SegmentRunner {
         const useNativeFast = options.eval === "native" && !hasSandbox;
         if (useNativeFast && !nativeEval) {
           const normalized = normalizeEvalExpression(segment.expression);
+          nativeUsesPath = /\bpath\b/.test(normalized);
           nativeEval = new Function(
             "value",
             "parent",
@@ -397,14 +415,14 @@ function buildFilterRunner(segment: FilterNode): SegmentRunner {
         const value = context.value;
         const matches: EvalContext[] = [];
         if (Array.isArray(value)) {
-          const temp: EvalContext = {
-            value: undefined,
-            path: context.path,
-            parent: context.value,
-            parentProperty: 0,
-            payloadType: "value",
-            trackPath: context.trackPath
-          };
+          const temp = createSameStepContext(
+            context,
+            undefined,
+            context.value,
+            0,
+            "value",
+            context.trackPath
+          );
           for (let i = 0; i < value.length; i += 1) {
             temp.value = value[i];
             temp.parentProperty = i;
@@ -416,14 +434,14 @@ function buildFilterRunner(segment: FilterNode): SegmentRunner {
                     temp.parentProperty,
                     temp.parentProperty,
                     root,
-                    temp.path
+                    nativeUsesPath ? contextPath(temp) : undefined
                   )
                 : evaluateExpression(segment.expression, temp, root, options);
               if (passed) {
                 matches.push(createChildContext(context, i, value[i]));
               }
             } catch (error) {
-              if (options.ignoreEvalErrors) {
+              if (options.ignoreEvalErrors && !isLimitError(error)) {
                 continue;
               }
               throw error;
@@ -433,14 +451,14 @@ function buildFilterRunner(segment: FilterNode): SegmentRunner {
         }
         if (value && typeof value === "object") {
           const record = value as Record<string, unknown>;
-          const temp: EvalContext = {
-            value: undefined,
-            path: context.path,
-            parent: context.value,
-            parentProperty: undefined,
-            payloadType: "value",
-            trackPath: context.trackPath
-          };
+          const temp = createSameStepContext(
+            context,
+            undefined,
+            context.value,
+            undefined,
+            "value",
+            context.trackPath
+          );
           for (const key in record) {
             if (!Object.prototype.hasOwnProperty.call(record, key)) {
               continue;
@@ -455,14 +473,14 @@ function buildFilterRunner(segment: FilterNode): SegmentRunner {
                     temp.parentProperty,
                     temp.parentProperty,
                     root,
-                    temp.path
+                    nativeUsesPath ? contextPath(temp) : undefined
                   )
                 : evaluateExpression(segment.expression, temp, root, options);
               if (passed) {
                 matches.push(createChildContext(context, key, record[key]));
               }
             } catch (error) {
-              if (options.ignoreEvalErrors) {
+              if (options.ignoreEvalErrors && !isLimitError(error)) {
                 continue;
               }
               throw error;
@@ -480,7 +498,7 @@ function buildFilterRunner(segment: FilterNode): SegmentRunner {
             matches.push(target);
           }
         } catch (error) {
-          if (options.ignoreEvalErrors) {
+          if (options.ignoreEvalErrors && !isLimitError(error)) {
             continue;
           }
           throw error;
@@ -497,7 +515,7 @@ function buildScriptRunner(segment: ScriptNode): SegmentRunner {
       try {
         result = evaluateExpression(segment.expression, context, root, options);
       } catch (error) {
-        if (options.ignoreEvalErrors) {
+        if (options.ignoreEvalErrors && !isLimitError(error)) {
           return [];
         }
         throw error;
@@ -517,16 +535,7 @@ function applyParent(contexts: EvalContext[]): EvalContext[] {
     if (context.parent === undefined || context.parentProperty === undefined) {
       return [];
     }
-    const path = context.path.slice(0, -1);
-    return [
-      {
-        value: context.parent,
-        path,
-        parent: undefined,
-        parentProperty: undefined,
-        payloadType: "value"
-      }
-    ];
+    return [createParentContext(context)];
   });
 }
 
@@ -534,13 +543,14 @@ function applyPropertyName(contexts: EvalContext[]): EvalContext[] {
   return contexts.flatMap((context) => {
     if (context.parentProperty !== undefined) {
       return [
-        {
-          value: String(context.parentProperty),
-          path: context.path,
-          parent: context.parent,
-          parentProperty: context.parentProperty,
-          payloadType: "property"
-        }
+        createSameStepContext(
+          context,
+          String(context.parentProperty),
+          context.parent,
+          context.parentProperty,
+          "property",
+          context.trackPath
+        )
       ];
     }
     const value = context.value;
@@ -548,13 +558,7 @@ function applyPropertyName(contexts: EvalContext[]): EvalContext[] {
       return [];
     }
     const keys = Object.keys(value as Record<string, unknown>);
-    return keys.map((key) => ({
-      value: key,
-      path: context.path.concat(key),
-      parent: context.value,
-      parentProperty: key,
-      payloadType: "property"
-    }));
+    return keys.map((key) => createChildContext(context, key, key, "property"));
   });
 }
 
@@ -565,22 +569,11 @@ function applyTypeSelector(segment: TypeSelectorNode, contexts: EvalContext[]): 
 function expandFilterTargets(context: EvalContext): EvalContext[] {
   const value = context.value;
   if (Array.isArray(value)) {
-    return value.map((entry, index) => ({
-      value: entry,
-      path: context.path.concat(index),
-      parent: context.value,
-      parentProperty: index,
-      payloadType: "value"
-    }));
+    return value.map((entry, index) => createChildContext(context, index, entry));
   }
   if (value && typeof value === "object") {
-    return Object.keys(value as Record<string, unknown>).map((key) => ({
-      value: (value as Record<string, unknown>)[key],
-      path: context.path.concat(key),
-      parent: context.value,
-      parentProperty: key,
-      payloadType: "value"
-    }));
+    const record = value as Record<string, unknown>;
+    return Object.keys(record).map((key) => createChildContext(context, key, record[key]));
   }
   return [];
 }

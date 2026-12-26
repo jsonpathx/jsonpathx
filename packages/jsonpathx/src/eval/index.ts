@@ -1,5 +1,6 @@
-import type { EvalContext } from "../evaluator/context.js";
+import { contextPath, type EvalContext } from "../evaluator/context.js";
 import { evaluateSafeExpression } from "./safe.js";
+import { BoundedCache, QUERY_CACHE_ENTRIES, QUERY_CACHE_KEY_UNITS } from "../core/bounded-cache.js";
 
 export type EvalMode = false | "native" | "safe";
 
@@ -10,8 +11,10 @@ export type EvalPolicy = {
   ignoreEvalErrors?: boolean;
 };
 
-const evalCache = new Map<string, Function>();
-const normalizeCache = new Map<string, string>();
+type NativeFunction = { fn: Function; usesPath: boolean };
+
+const evalCache = new BoundedCache<NativeFunction>("native expression", QUERY_CACHE_ENTRIES, QUERY_CACHE_KEY_UNITS);
+const normalizeCache = new BoundedCache<string>("normalized expression", QUERY_CACHE_ENTRIES, QUERY_CACHE_KEY_UNITS);
 
 export function normalizeEvalExpression(expression: string): string {
   return normalizeExpression(expression);
@@ -43,8 +46,8 @@ export function evaluateExpression(
   const sandbox = policy.sandbox ?? {};
   const sandboxKeys = Object.keys(sandbox);
   const cacheKey = `${policy.eval}|${normalized}|${sandboxKeys.join(",")}`;
-  let fn = evalCache.get(cacheKey);
-  if (!fn) {
+  let entry = evalCache.get(cacheKey);
+  if (!entry) {
     const argNames = [
       "value",
       "parent",
@@ -54,12 +57,16 @@ export function evaluateExpression(
       "path",
       ...sandboxKeys
     ];
-    fn = new Function(
+    const created = new Function(
       ...argNames,
       `"use strict"; return (${normalized});`
     );
-    evalCache.set(cacheKey, fn);
+    // The key array is built only for expressions that can read it.
+    entry = { fn: created, usesPath: /\bpath\b/.test(normalized) };
+    evalCache.set(cacheKey, entry);
   }
+  const fn = entry.fn;
+  const path = entry.usesPath ? contextPath(context) : undefined;
   if (sandboxKeys.length === 0) {
     return fn(
       context.value,
@@ -67,7 +74,7 @@ export function evaluateExpression(
       context.parentProperty,
       context.parentProperty,
       root,
-      context.path
+      path
     );
   }
   const argValues = new Array(sandboxKeys.length + 6);
@@ -76,7 +83,7 @@ export function evaluateExpression(
   argValues[2] = context.parentProperty;
   argValues[3] = context.parentProperty;
   argValues[4] = root;
-  argValues[5] = context.path;
+  argValues[5] = path;
   for (let i = 0; i < sandboxKeys.length; i += 1) {
     argValues[i + 6] = sandbox[sandboxKeys[i] as string];
   }

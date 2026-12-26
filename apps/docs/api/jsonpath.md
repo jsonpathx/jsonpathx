@@ -410,6 +410,10 @@ interface QueryOptions {
   // Max depth for parent chain tracking
   maxParentChainDepth?: number;
 
+  // Levels recursive descent (..) may walk below its starting node (default 1000;
+  // deeper documents throw a JSONPathLimitError; Infinity turns the limit off)
+  maxDepth?: number;
+
   // Allow match()/search() patterns that are not string literals in the query
   // (default false; unsafe for untrusted documents)
   allowDynamicRegex?: boolean;

@@ -2,13 +2,14 @@ import { parsePath } from "../parser/index.js";
 import { formatPayloads, type ResultType } from "../results/index.js";
 import { compilePath, type CompiledPath } from "./compiled.js";
 import type { EvalOptions } from "./evaluate.js";
-import type { PathNode } from "../ast/index.js";
-import type { EvalContext } from "./context.js";
+import { contextPath, type EvalContext } from "./context.js";
 import { buildPayload, type ResultPayload } from "../results/payload.js";
 import { JSONPathQuery } from "../core/query-instance.js";
 import { QueryCache, getGlobalCache, isGlobalCacheEnabled } from "../core/cache.js";
 import { assertLiteralRegexPatterns } from "./regex-policy.js";
 import { withRegexMemo } from "../filter/iregexp.js";
+import { BoundedCache, QUERY_CACHE_ENTRIES, QUERY_CACHE_KEY_UNITS } from "../core/bounded-cache.js";
+import { resolveMaxDepth } from "./limits.js";
 
 export type CallbackType = "value" | "property";
 
@@ -43,8 +44,7 @@ export type JSONPathOptions = QueryOptions & {
   autostart?: boolean;
 };
 
-const astCache = new Map<string, PathNode>();
-const compiledCache = new Map<string, CompiledPath>();
+const compiledCache = new BoundedCache<CompiledPath>("compiled path", QUERY_CACHE_ENTRIES, QUERY_CACHE_KEY_UNITS);
 
 export type QueryConfig = QueryOptions & { path: string; json?: unknown; autostart?: boolean };
 
@@ -98,6 +98,9 @@ export function querySync<T = unknown>(
  * they never have to re-parse a path string. Bypasses the result cache.
  */
 export function evaluateContexts(path: string, data: unknown, options: QueryOptions = {}): EvalContext[] {
+  if (options.maxDepth !== undefined) {
+    resolveMaxDepth(options.maxDepth);
+  }
   assertLiteralRegexPatterns(path, options);
   // A result type other than "value" makes the evaluator track key arrays.
   const evalOptions: QueryOptions = { ...options, resultType: "all" };
@@ -110,7 +113,6 @@ function getCompiled(path: string): CompiledPath {
     return existing;
   }
   const ast = parsePath(path);
-  astCache.set(path, ast);
   const compiled = compilePath(ast);
   compiledCache.set(path, compiled);
   return compiled;
@@ -124,7 +126,7 @@ function attachParentChains(
   const limit = maxDepth ?? Infinity;
   for (const context of contexts) {
     const chain: { property: string | number; parent: unknown }[] = [];
-    const path = context.path;
+    const path = contextPath(context);
     let currentParent: any = root;
 
     for (let i = 0; i < path.length && chain.length < limit; i += 1) {
@@ -141,6 +143,9 @@ function attachParentChains(
 }
 
 export function JSONPath(options: JSONPathOptions): unknown {
+  if (options.maxDepth !== undefined) {
+    resolveMaxDepth(options.maxDepth);
+  }
   assertLiteralRegexPatterns(options.path, options);
   return withRegexMemo(() => runJSONPath(options));
 }
