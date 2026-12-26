@@ -8,8 +8,8 @@ import {
   createParentContext,
   createSameStepContext
 } from "../evaluator/context.js";
-import { isLimitError } from "../evaluator/limits.js";
-import { collectDescendants } from "../evaluator/recursive.js";
+import { MEMBER_WORK, NODE_WORK, chargeChars, chargeWork, isLimitError } from "../evaluator/limits.js";
+import { forEachDescendant } from "../evaluator/recursive.js";
 import { applySelector } from "../evaluator/selectors.js";
 import { matchesTypeSelector } from "../evaluator/types.js";
 import { evaluateExpression as evaluateScript } from "../eval/index.js";
@@ -245,7 +245,9 @@ function evaluateLength(arg: ValueResult): number {
     return value.length;
   }
   if (value && typeof value === "object") {
-    return Object.keys(value as Record<string, unknown>).length;
+    const count = Object.keys(value as Record<string, unknown>).length;
+    chargeWork(count * MEMBER_WORK);
+    return count;
   }
   return 0;
 }
@@ -298,7 +300,20 @@ function resolveScalar(value: ValueResult): unknown {
   return undefined;
 }
 
+/**
+ * Charges each pair of members it compares (MEMBER_WORK units), the member lists of
+ * objects, and long strings by length, to the work budget.
+ */
 function isDeepEqual(left: unknown, right: unknown): boolean {
+  if (typeof left === "string") {
+    if (typeof right !== "string") {
+      return false;
+    }
+    if (left.length === right.length) {
+      chargeChars(left.length);
+    }
+    return left === right;
+  }
   if (Object.is(left, right)) {
     return true;
   }
@@ -315,6 +330,7 @@ function isDeepEqual(left: unknown, right: unknown): boolean {
     if (left.length !== right.length) {
       return false;
     }
+    chargeWork(left.length * MEMBER_WORK);
     for (let i = 0; i < left.length; i += 1) {
       if (!isDeepEqual(left[i], right[i])) {
         return false;
@@ -328,9 +344,12 @@ function isDeepEqual(left: unknown, right: unknown): boolean {
     }
     const leftKeys = Object.keys(left as Record<string, unknown>);
     const rightKeys = Object.keys(right as Record<string, unknown>);
+    // Listing both sides' members, then comparing each pair.
+    chargeWork(leftKeys.length + rightKeys.length);
     if (leftKeys.length !== rightKeys.length) {
       return false;
     }
+    chargeWork(leftKeys.length * MEMBER_WORK);
     for (const key of leftKeys) {
       if (!Object.prototype.hasOwnProperty.call(right, key)) {
         return false;
@@ -424,6 +443,7 @@ function compareValues(
   }
 
   if (typeof leftValue === "string" && typeof rightValue === "string") {
+    chargeChars(Math.min(leftValue.length, rightValue.length));
     if (operator === "<") return leftValue < rightValue;
     if (operator === "<=") return leftValue <= rightValue;
     if (operator === ">") return leftValue > rightValue;
@@ -446,14 +466,36 @@ function isZero(value: ValueResult): boolean {
   return value.kind === "scalar" && value.value === 0;
 }
 
+/**
+ * Evaluates a query inside a filter expression or function argument. Every node it
+ * visits is charged to the query's work budget (the maxWork option) as it is produced:
+ * its start node, the nodes each selector picks, the nodes `..` walks and the targets
+ * of its filters. Charging before a node joins the result keeps the result within the
+ * budget, so fan-out (unions repeated in a query) cannot grow it without limit.
+ */
 function evaluatePath(ast: PathNode, json: unknown, options: EvalOptions): EvalContext[] {
   if (ast.type === "UnionPath") {
     return ast.paths.flatMap((path) => evaluatePath(path, json, options));
   }
   const root = json;
-  let contexts: EvalContext[] = [createRootContext(json, options.parent, options.parentProperty)];
+  // Only the values of these nodes are used, so their locations are not built unless a
+  // script in the query can read them.
+  const trackPath = hasScript(ast);
+  chargeWork(NODE_WORK);
+  let contexts: EvalContext[] = [createRootContext(json, options.parent, options.parentProperty, trackPath)];
   for (const segment of ast.segments) {
-    contexts = applySegment(segment, contexts, options, root);
+    contexts = applySegment(segment, contexts, options, root, trackPath);
+    // Selectors, `..` and filters charge while they produce nodes; `$` and `@` produce
+    // nothing new; the rest produce at most one node per node they get.
+    if (
+      segment.type !== "Child" &&
+      segment.type !== "Recursive" &&
+      segment.type !== "Filter" &&
+      segment.type !== "Current" &&
+      segment.type !== "Root"
+    ) {
+      chargeWork(contexts.length * NODE_WORK);
+    }
     if (contexts.length === 0) {
       break;
     }
@@ -461,19 +503,35 @@ function evaluatePath(ast: PathNode, json: unknown, options: EvalOptions): EvalC
   return contexts;
 }
 
+/** Queries that contain a script segment, which may read node locations. */
+const scriptCache = new WeakMap<PathNode, boolean>();
+
+function hasScript(ast: PathNode): boolean {
+  let result = scriptCache.get(ast);
+  if (result === undefined) {
+    result =
+      ast.type === "UnionPath"
+        ? ast.paths.some((path) => hasScript(path))
+        : ast.segments.some((segment) => segment.type === "Script");
+    scriptCache.set(ast, result);
+  }
+  return result;
+}
+
 function applySegment(
   segment: SegmentNode,
   contexts: EvalContext[],
   options: EvalOptions,
-  root: unknown
+  root: unknown,
+  trackPath: boolean
 ): EvalContext[] {
   switch (segment.type) {
     case "Root":
-      return contexts.map(() => createRootContext(root, options.parent, options.parentProperty));
+      return contexts.map(() => createRootContext(root, options.parent, options.parentProperty, trackPath));
     case "Current":
       return contexts;
     case "Child":
-      return contexts.flatMap((context) => applySelector(context, segment.selector));
+      return selectCharged(contexts, segment.selector);
     case "Recursive":
       return applyRecursive(segment, contexts, options);
     case "Filter":
@@ -492,13 +550,56 @@ function applySegment(
 }
 
 function applyRecursive(segment: RecursiveNode, contexts: EvalContext[], options: EvalOptions) {
-  const descendants = contexts.flatMap((context) => collectDescendants(context, options));
+  const descendants: EvalContext[] = [];
+  for (const context of contexts) {
+    forEachDescendant(
+      context,
+      (descendant) => {
+        chargeWork(NODE_WORK);
+        descendants.push(descendant);
+      },
+      options
+    );
+  }
   const selector = segment.selector;
   if (!selector) {
     return descendants;
   }
-  return descendants.flatMap((context) => applySelector(context, selector));
+  return selectCharged(descendants, selector);
 }
+
+/**
+ * Applies `selector` to each context and charges every node it picks before adding it
+ * to the result. A union is applied one member at a time, so no single step builds
+ * more than one container's worth of nodes before it is charged.
+ */
+function selectCharged(contexts: EvalContext[], selector: SelectorNode): EvalContext[] {
+  const results: EvalContext[] = [];
+  const items = selector.type === "UnionSelector" ? selector.items : null;
+  for (const context of contexts) {
+    if (items === null) {
+      addCharged(results, applySelector(context, selector));
+      continue;
+    }
+    for (const item of items) {
+      addCharged(results, applySelector(context, item));
+    }
+  }
+  return results;
+}
+
+function addCharged(results: EvalContext[], selected: EvalContext[]): void {
+  chargeWork(selected.length * NODE_WORK);
+  for (const entry of selected) {
+    results.push(entry);
+  }
+}
+
+/**
+ * Work units for one target of a filter inside a query: the target is created and the
+ * filter expression runs for it, which costs about two plain node visits.
+ */
+const FILTER_TARGET_WORK = 2;
 
 function applyFilter(
   segment: FilterNode,
@@ -509,6 +610,7 @@ function applyFilter(
   const expr = parsedFilter(segment);
   return contexts.flatMap((context) => {
     const targets = expandFilterTargets(context);
+    chargeWork(targets.length * FILTER_TARGET_WORK);
     const matches: EvalContext[] = [];
     for (const target of targets) {
       try {

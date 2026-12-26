@@ -196,6 +196,30 @@ JSONPath({ path: '$..name', json: trusted, maxDepth: 10_000 });
 
 Live objects with cycles do not need the limit: `..` does not walk a value again below itself. See [Limits of recursive descent](../rfc9535-compliance.md#limits-of-recursive-descent).
 
+### `maxWork`
+
+How many nodes queries inside filter expressions and function arguments may visit in one query call, counted over all of them. Past it the query throws a `JSONPathLimitError` (with `option: 'maxWork'`) instead of running for minutes or hours; `ignoreEvalErrors` does not hide it. Selectors of the query itself and simple member paths such as `@.price` are not counted.
+
+**Type**: `number` (a positive integer, or `Infinity` to turn the limit off)
+**Default**: `8000000`
+
+```typescript
+import { JSONPath, JSONPathLimitError } from '@jsonpathx/jsonpathx';
+
+try {
+  JSONPath({ path: userQuery, json: data });
+} catch (error) {
+  if (error instanceof JSONPathLimitError && error.option === 'maxWork') {
+    console.error(`Filters visited more than ${error.limit} nodes`);
+  }
+}
+
+// A trusted, known heavy nested query on a large document
+JSONPath({ path: '$.orders[?count($.returns[?@.order == 1]) > 0]', json: big, maxWork: Infinity });
+```
+
+See [Limits of filter queries](../rfc9535-compliance.md#limits-of-filter-queries).
+
 ## Advanced Options
 
 ### `includeParents`
@@ -305,6 +329,7 @@ interface QueryOptions {
 
   // Limits
   maxDepth?: number;  // Levels `..` may walk (default 1000)
+  maxWork?: number;   // Nodes queries inside filters may visit (default 8,000,000)
 
   // Parent tracking
   includeParents?: boolean;
@@ -328,6 +353,7 @@ const defaultOptions: QueryOptions = {
   enableCache: false,
   ignoreEvalErrors: false,
   maxDepth: 1000,
+  maxWork: 8_000_000,
   includeParents: false,
   preventEval: false
 };

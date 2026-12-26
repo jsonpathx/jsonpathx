@@ -17,6 +17,7 @@
  */
 
 import { BoundedCache } from "../core/bounded-cache.js";
+import { chargeChars, chargeWork } from "../evaluator/limits.js";
 
 export const MAX_IREGEXP_INPUT = 65536;
 export const MAX_IREGEXP_STATES = 256;
@@ -690,7 +691,9 @@ function run(program: Program, input: string, anchored: boolean): boolean {
   const length = input.length;
   let index = 0;
   let result: boolean | null = null;
+  let steps = 0;
   while (index < length) {
+    steps += count;
     if (!anchored && matched) {
       result = true;
       break;
@@ -742,7 +745,30 @@ function run(program: Program, input: string, anchored: boolean): boolean {
     count = nextCount;
   }
   workspace.generation = generation;
+  lastRunSteps = steps + index;
   return result ?? matched;
+}
+
+/** Active states summed over the characters read by the last run (for the work budget). */
+let lastRunSteps = 0;
+
+/** Automaton steps that count as one unit of work (see chargeWork). */
+const REGEX_STEPS_PER_WORK_UNIT = 4;
+
+/**
+ * Longest string kept in the per-query memo. Longer strings are matched each time and
+ * charged for it: hashing them for a map is not proportional to their length in every
+ * engine, so a memo of many long strings could cost more per lookup than its length.
+ */
+const MAX_MEMO_INPUT = 16384;
+
+function runCharged(program: Program, input: string, anchored: boolean): boolean {
+  const result = run(program, input, anchored);
+  // Short runs are free, like short strings elsewhere (see chargeChars).
+  if (lastRunSteps >= 64) {
+    chargeWork(Math.floor(lastRunSteps / REGEX_STEPS_PER_WORK_UNIT));
+  }
+  return result;
 }
 
 // ---------------------------------------------------------------------------
@@ -781,9 +807,12 @@ function compile(pattern: string): Compiled | null {
   let compiled: Compiled | null = null;
   // Length check first, before any parsing work (a code point is at most 2 units).
   if (pattern.length <= MAX_IREGEXP_PATTERN_LENGTH * 2) {
+    // Compiling reads the pattern and builds at most MAX_IREGEXP_STATES states.
+    chargeChars(pattern.length);
     try {
       const parsed = new IRegexpParser(pattern).parse();
       compiled = { program: compileProgram(parsed.node), source: parsed.source };
+      chargeWork(compiled.program.kind.length);
     } catch (error) {
       if (!(error instanceof IRegexpError)) {
         throw error;
@@ -795,9 +824,11 @@ function compile(pattern: string): Compiled | null {
 }
 
 function matchCompiled(pattern: string, compiled: Compiled, value: string, anchored: boolean): boolean {
-  if (activeMemo === null) {
-    return run(compiled.program, value, anchored);
+  if (activeMemo === null || value.length > MAX_MEMO_INPUT) {
+    return runCharged(compiled.program, value, anchored);
   }
+  // A memo lookup reads the string once.
+  chargeChars(value.length);
   let entry = activeMemo.get(pattern);
   if (!entry) {
     entry = [new Map(), new Map()];
@@ -808,7 +839,7 @@ function matchCompiled(pattern: string, compiled: Compiled, value: string, ancho
   if (known !== undefined) {
     return known;
   }
-  const result = run(compiled.program, value, anchored);
+  const result = runCharged(compiled.program, value, anchored);
   memo.set(value, result);
   return result;
 }

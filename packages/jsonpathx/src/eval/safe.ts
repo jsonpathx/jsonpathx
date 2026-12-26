@@ -13,6 +13,7 @@ import { contextPath, type EvalContext } from "../evaluator/context.js";
 import { BoundedCache, QUERY_CACHE_ENTRIES, QUERY_CACHE_KEY_UNITS } from "../core/bounded-cache.js";
 import { ParseError } from "../parser/errors.js";
 import { iregexpMatch, iregexpSearch } from "../filter/iregexp.js";
+import { MEMBER_WORK, chargeChars, chargeWork } from "../evaluator/limits.js";
 
 export const MAX_SAFE_EXPRESSION_LENGTH = 4096;
 export const MAX_SAFE_EXPRESSION_DEPTH = 64;
@@ -605,12 +606,15 @@ function toNumber(value: unknown): number {
 function evaluateBinary(operator: BinaryOperator, left: unknown, right: unknown): unknown {
   switch (operator) {
     case "===":
+      chargeStringPair(left, right);
       return left === right;
     case "!==":
+      chargeStringPair(left, right);
       return left !== right;
     case "==":
     case "!=": {
       let equal: boolean;
+      chargeStringPair(left, right);
       if (isConvertible(left) && isConvertible(right)) {
         // eslint-disable-next-line eqeqeq
         equal = toPrimitive(left) == toPrimitive(right);
@@ -628,6 +632,7 @@ function evaluateBinary(operator: BinaryOperator, left: unknown, right: unknown)
       }
       const a = toPrimitive(left) as number;
       const b = toPrimitive(right) as number;
+      chargeStringPair(a, b);
       return operator === "<" ? a < b : operator === "<=" ? a <= b : operator === ">" ? a > b : a >= b;
     }
     case "+": {
@@ -637,7 +642,9 @@ function evaluateBinary(operator: BinaryOperator, left: unknown, right: unknown)
       const a = toPrimitive(left);
       const b = toPrimitive(right);
       if (typeof a === "string" || typeof b === "string") {
-        return String(a) + String(b);
+        const joined = String(a) + String(b);
+        chargeChars(joined.length);
+        return joined;
       }
       return Number(a) + Number(b);
     }
@@ -651,6 +658,13 @@ function evaluateBinary(operator: BinaryOperator, left: unknown, right: unknown)
       return toNumber(left) % toNumber(right);
     default:
       throw new SafeEvalError(`Safe eval: unknown operator ${operator}`);
+  }
+}
+
+/** Charges comparing two strings by the length both have; anything else is free. */
+function chargeStringPair(left: unknown, right: unknown): void {
+  if (typeof left === "string" && typeof right === "string") {
+    chargeChars(Math.min(left.length, right.length));
   }
 }
 
@@ -673,6 +687,7 @@ function checkData(value: unknown, what: string): unknown {
 }
 
 function codePointLength(value: string): number {
+  chargeChars(value.length);
   let count = 0;
   for (let i = 0; i < value.length; i += 1) {
     const code = value.charCodeAt(i);
@@ -698,7 +713,9 @@ function callBuiltin(name: string, args: unknown[]): unknown {
         return first.length;
       }
       if (first !== null && typeof first === "object") {
-        return Object.keys(first).length;
+        const count = Object.keys(first).length;
+        chargeWork(count * MEMBER_WORK);
+        return count;
       }
       return undefined;
     case "count":
@@ -732,6 +749,7 @@ function arrayIndexOf(array: unknown[], needle: unknown, from: number | undefine
     start = Math.max(0, length + start);
   }
   for (let i = start; i < length; i += 1) {
+    chargeWork(1);
     const element = readOwnData(array, String(i));
     if (element === needle || (sameValueZero && Number.isNaN(element) && Number.isNaN(needle))) {
       return i;
@@ -742,6 +760,7 @@ function arrayIndexOf(array: unknown[], needle: unknown, from: number | undefine
 
 function callMethod(name: MethodName, target: unknown, args: unknown[]): unknown {
   if (typeof target === "string") {
+    chargeChars(target.length);
     switch (name) {
       case "toLowerCase":
         return apply(stringToLowerCase, target, []);
