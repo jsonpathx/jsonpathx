@@ -4,10 +4,10 @@
  * query runs, unless the `allowDynamicRegex` option is set. This keeps the cost of
  * regular expressions under the control of whoever writes the query.
  */
-import type { PathNode } from "../ast/index.js";
+import type { FilterNode, PathNode, ScriptNode } from "../ast/index.js";
 import { parsePath } from "../parser/index.js";
 import { ParseError } from "../parser/errors.js";
-import { parseFilterExpression } from "../filter/rfc.js";
+import { parsedFilter } from "../filter/rfc.js";
 import { parseSafeExpression } from "../eval/safe.js";
 import type { EvalOptions } from "./evaluate.js";
 import { BoundedCache, QUERY_CACHE_ENTRIES, QUERY_CACHE_KEY_UNITS } from "../core/bounded-cache.js";
@@ -15,8 +15,7 @@ import { BoundedCache, QUERY_CACHE_ENTRIES, QUERY_CACHE_KEY_UNITS } from "../cor
 const regexFunctions = new Set(["match", "search"]);
 const checked = new BoundedCache<boolean>("regex policy", QUERY_CACHE_ENTRIES, QUERY_CACHE_KEY_UNITS);
 
-/** `inner`: inside an RFC filter whose nesting was already checked. */
-type Mode = { rfc: boolean; safe: boolean; shadowed: Set<string>; inner?: boolean };
+type Mode = { rfc: boolean; safe: boolean; shadowed: Set<string> };
 
 type AnyNode = { type?: unknown; [key: string]: unknown };
 
@@ -42,7 +41,7 @@ function rfcExpressionIsLiteralOnly(node: unknown, mode: Mode): boolean {
       return args.every((arg) => rfcExpressionIsLiteralOnly(arg, mode));
     }
     case "Path":
-      return pathIsLiteralOnly(node.ast as PathNode, { ...mode, rfc: true, inner: true });
+      return pathIsLiteralOnly(node.ast as PathNode, { ...mode, rfc: true });
     case "Unary":
       return rfcExpressionIsLiteralOnly(node.expr, mode);
     case "Binary":
@@ -75,10 +74,12 @@ function safeExpressionIsLiteralOnly(node: unknown, shadowed: Set<string>): bool
   return true;
 }
 
-function expressionIsLiteralOnly(source: string, rfcFilter: boolean, mode: Mode): boolean {
+function expressionIsLiteralOnly(segment: FilterNode | ScriptNode, rfcFilter: boolean, mode: Mode): boolean {
+  const source = segment.expression;
   try {
-    if (rfcFilter) {
-      return rfcExpressionIsLiteralOnly(parseFilterExpression(source, mode.inner === true), mode);
+    if (rfcFilter && segment.type === "Filter") {
+      // Parsed at the filter's own nesting level, once for the query and all its levels.
+      return rfcExpressionIsLiteralOnly(parsedFilter(segment), mode);
     }
     if (mode.safe) {
       return safeExpressionIsLiteralOnly(parseSafeExpression(source).root, mode.shadowed);
@@ -94,11 +95,11 @@ function pathIsLiteralOnly(ast: PathNode, mode: Mode): boolean {
   for (const path of paths) {
     for (const segment of path.segments) {
       if (segment.type === "Filter") {
-        if (!expressionIsLiteralOnly(segment.expression, mode.rfc, mode)) {
+        if (!expressionIsLiteralOnly(segment, mode.rfc, mode)) {
           return false;
         }
       } else if (segment.type === "Script") {
-        if (!expressionIsLiteralOnly(segment.expression, false, mode)) {
+        if (!expressionIsLiteralOnly(segment, false, mode)) {
           return false;
         }
       }
@@ -111,7 +112,11 @@ function pathIsLiteralOnly(ast: PathNode, mode: Mode): boolean {
  * Throws a ParseError when a match() or search() call in `path` takes its pattern from
  * anything other than a literal, unless `allowDynamicRegex` is set.
  */
-export function assertLiteralRegexPatterns(path: string, options: EvalOptions & { allowDynamicRegex?: boolean }): void {
+export function assertLiteralRegexPatterns(
+  path: string,
+  options: EvalOptions & { allowDynamicRegex?: boolean },
+  parse: (path: string) => PathNode = parsePath
+): void {
   if (options.allowDynamicRegex === true) {
     return;
   }
@@ -131,7 +136,7 @@ export function assertLiteralRegexPatterns(path: string, options: EvalOptions & 
   if (ok === undefined) {
     let ast: PathNode | null = null;
     try {
-      ast = parsePath(path);
+      ast = parse(path);
     } catch {
       ast = null;
     }

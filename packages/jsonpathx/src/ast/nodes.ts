@@ -55,6 +55,8 @@ export type TypeSelectorNode = {
 export type FilterNode = {
   type: "Filter";
   expression: string;
+  /** Filter nesting level at which the expression starts (inside a filter's query); absent means 0. */
+  depth?: number;
 };
 
 export type ScriptNode = {

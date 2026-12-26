@@ -316,11 +316,10 @@ test("filter nesting: parse work is linear in the query length at any depth", ()
   for (const depth of [1, 30, 62]) {
     const path = `$[?@${"[?@".repeat(depth)}[?${body}]${"]".repeat(depth)}]`;
     filterParseWork.units = 0;
-    // The items are scalars, so evaluation reaches only the first filter inside the
-    // query: the outer filter is read three times (nesting check, parser, its query)
-    // and the reached one twice (parser, its query), whatever the depth.
+    // Every filter inside a query is parsed with the filter around it, so each of the at
+    // most 65 levels reads the text below it twice (parser, its query).
     assert.deepEqual(JSONPath({ path, json: [1, 2], filterMode: "rfc" }), []);
-    assert.ok(filterParseWork.units <= 5 * path.length, `depth ${depth}: ${filterParseWork.units} for ${path.length}`);
+    assert.ok(filterParseWork.units <= 130 * path.length + 1000, `depth ${depth}: ${filterParseWork.units} for ${path.length}`);
   }
   const deepest = `$[?@${"[?@".repeat(62)}[?${"(".repeat(1)}@.a${")".repeat(1)}]${"]".repeat(62)}]`;
   assert.doesNotThrow(() => JSONPath({ path: deepest, json: [{ a: 1 }], filterMode: "rfc" }));
@@ -332,4 +331,143 @@ test("filter nesting: the error gives the position where the cap is passed", () 
     () => JSONPath({ path, json: [{ a: 1 }], filterMode: "rfc" }),
     (error: unknown) => error instanceof ParseError && error.index === "@.a && ".length + 64
   );
+});
+
+// --- Filter nesting hidden from a lexical check (JPX-22) --------------------------------
+
+/** `[[...[1]]]` with `depth` arrays around 1. */
+function wrapped(depth: number): unknown {
+  let doc: unknown = [1];
+  for (let i = 0; i < depth; i += 1) {
+    doc = [doc];
+  }
+  return doc;
+}
+
+function assertNestingRefused(path: string, json: unknown, label: string) {
+  assert.throws(
+    () => JSONPath({ path, json, filterMode: "rfc" }),
+    (error: unknown) =>
+      !(error instanceof RangeError) &&
+      error instanceof ParseError &&
+      /nesting is deeper than 64 levels/.test(error.message),
+    label
+  );
+}
+
+test("filter nesting: quotes, backticks and backslashes do not hide deep nesting", () => {
+  for (const n of [70, 5000]) {
+    const atInner = `${"@[?".repeat(n)}@${"]".repeat(n)}`;
+    const rootInner = `${"$[?".repeat(n)}@${"]".repeat(n)}`;
+    const fill = ["@.a", "@.a"].join("&&");
+    assertNestingRefused(`$[?@${"[?@".repeat(n)}[?${fill}]${"]".repeat(n)}]`, [{ a: 1 }], `plain ${n}`);
+    assertNestingRefused(`$[?${atInner}]`, wrapped(n + 5), `@-nested ${n}`);
+    // A backtick name ending in a backslash and a quote: a lexical scan sees a string.
+    assertNestingRefused(`$[?@.\`\\' == 1 || ${atInner} || 'x' == 'x']`, wrapped(n + 5), `backtick ' ${n}`);
+    assertNestingRefused(`$[?@.\`\\' == 1 || ${rootInner} || 'x' == 'x']`, [1], `backtick $ ${n}`);
+    assertNestingRefused(`$[?@.\`\\" == 1 || ${rootInner} || "x" == "x"]`, [1], `backtick " ${n}`);
+    // Over a shallow document the deep filters are never evaluated, but still refused.
+    assertNestingRefused(`$[?@.\`\\' == 1 || ${atInner} || 'x' == 'x']`, [[1]], `shallow ${n}`);
+    // An unterminated string is a syntax error, whatever follows it.
+    assert.throws(
+      () => JSONPath({ path: `$[?@.a == '\\' || ${atInner}]`, json: [[1]], filterMode: "rfc" }),
+      (error: unknown) => error instanceof ParseError && !(error instanceof RangeError),
+      `unterminated quote ${n}`
+    );
+  }
+});
+
+/**
+ * A filter nested `levels` deep through groups, `!`, function calls and `@`/`$` queries,
+ * built from the inside out. No `(` follows `[?` directly, where the parser strips it.
+ */
+function mixedNesting(levels: number): string {
+  const kinds: { open: string; close: string; cost: number }[] = [
+    { open: "(", close: ")", cost: 1 },
+    { open: "!(", close: ")", cost: 2 },
+    { open: "@[?", close: "]", cost: 1 },
+    { open: "count(@[?", close: "]) >= 0", cost: 2 },
+    { open: "$[?", close: "]", cost: 1 }
+  ];
+  const cycle = kinds.reduce((sum, kind) => sum + kind.cost, 0);
+  let body = "@.a";
+  let total = 0;
+  // Single groups innermost until the rest is whole cycles.
+  while ((levels - total) % cycle !== 0) {
+    body = `(${body})`;
+    total += 1;
+  }
+  while (total < levels) {
+    for (const kind of kinds) {
+      body = `${kind.open}${body}${kind.close}`;
+      total += kind.cost;
+    }
+  }
+  assert.equal(total, levels);
+  return `$[?${body}]`;
+}
+
+test("filter nesting: groups, !, calls and @/$ queries count the same at any level", () => {
+  const rfc = (path: string) => JSONPath({ path, json: [{ a: 1 }], filterMode: "rfc" });
+  assert.doesNotThrow(() => rfc(mixedNesting(63)));
+  assert.doesNotThrow(() => rfc(mixedNesting(64)));
+  assertNestingRefused(mixedNesting(65), [{ a: 1 }], "mixed 65");
+  assertNestingRefused(mixedNesting(70), [{ a: 1 }], "mixed 70");
+  // A bracketed selector is not a level: the outermost filter, 64 nested ones and ['a'].
+  assert.doesNotThrow(() => rfc(`$${"[?@".repeat(65)}['a']${"]".repeat(65)}`));
+  // Function arguments: a filter inside length() or match() is one more level.
+  const inArgs = (levels: number, call: (inner: string) => string) =>
+    `$[?${"@[?".repeat(levels)}${call("@[?@.a]")}${"]".repeat(levels)}]`;
+  const length = (inner: string) => `length(${inner}.b) == 1`;
+  const match = (inner: string) => `match(${inner}.b, 'x')`;
+  for (const call of [length, match]) {
+    // The queries, the call and its query: levels + 2.
+    assert.doesNotThrow(() => rfc(inArgs(62, call)));
+    assertNestingRefused(inArgs(63, call), [{ a: 1 }], `call ${call.name}`);
+  }
+});
+
+test("filter nesting: the same query text is judged by its own level, also when cached", () => {
+  const inner = "$[?@[?@.a]]"; // two levels
+  const nestedIn = (levels: number) => `$[?${"@[?".repeat(levels)}${inner}${"]".repeat(levels)}]`;
+  const run = (path: string) => JSONPath({ path, json: [{ a: 1 }], filterMode: "rfc" });
+  for (let round = 0; round < 2; round += 1) {
+    assert.doesNotThrow(() => run(inner));
+    assert.doesNotThrow(() => run(nestedIn(62))); // 62 + 2 = 64
+    assertNestingRefused(nestedIn(63), [{ a: 1 }], `round ${round}`);
+    assert.doesNotThrow(() => run(inner));
+  }
+  // The regex policy walks nested queries too.
+  const regexInner = "$[?@[?match(@.a, 'x')]]";
+  const regexNested = (levels: number) => `$[?${"@[?".repeat(levels)}${regexInner}${"]".repeat(levels)}]`;
+  for (let round = 0; round < 2; round += 1) {
+    assert.doesNotThrow(() => run(regexInner));
+    assert.doesNotThrow(() => run(regexNested(61))); // 61 + 2 + the call = 64
+    assertNestingRefused(regexNested(62), [{ a: 1 }], `regex round ${round}`);
+  }
+});
+
+test("filter nesting: the regex policy and the evaluation parse a query once", () => {
+  const body = Array(2000).fill("@.a").join(" && ");
+  for (const root of ["@", "$"]) {
+    const path = `$[?${`${root}[?`.repeat(63)}match(@.a, 'x') && ${body}${"]".repeat(63)}]`;
+    filterParseWork.units = 0;
+    assert.deepEqual(JSONPath({ path, json: [1], filterMode: "rfc" }), []);
+    assert.ok(filterParseWork.units <= 130 * path.length + 1000, `${root}: ${filterParseWork.units} for ${path.length}`);
+  }
+});
+
+test("filter nesting: parse work stays linear for hidden deep nesting", () => {
+  const n = 5000;
+  const inner = `${"@[?".repeat(n)}@${"]".repeat(n)}`;
+  for (const path of [
+    `$[?@.\`\\' == 1 || ${inner} || 'x' == 'x']`,
+    `$[?@.\`\\' == 1 || ${"$[?".repeat(n)}@${"]".repeat(n)} || 'x' == 'x']`,
+    // match() makes the regex policy read the query too: it shares the parse.
+    `$[?match(@.a, 'x') || ${inner}]`
+  ]) {
+    filterParseWork.units = 0;
+    assert.throws(() => JSONPath({ path, json: [[1]], filterMode: "rfc" }), ParseError);
+    assert.ok(filterParseWork.units <= 130 * path.length + 1000, `${filterParseWork.units} for ${path.length}`);
+  }
 });

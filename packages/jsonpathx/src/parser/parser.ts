@@ -14,19 +14,23 @@ import { ParseError } from "./errors.js";
 import { isIdentifierStart, readIdentifier } from "./tokenizer.js";
 import { normalizePath } from "./normalize.js";
 
-export function parsePath(source: string): PathNode {
+/**
+ * Parses a path. `filterDepth` is the filter nesting level the path sits at (inside a
+ * filter, the level of that filter plus one); it is stamped on the filters it contains.
+ */
+export function parsePath(source: string, filterDepth = 0): PathNode {
   if (source.trim() !== source) {
     throw new ParseError("Unexpected leading/trailing whitespace", 0);
   }
   const parts = normalizePath(source);
   if (parts.length > 1) {
-    const paths = parts.map((part) => parseSinglePath(part));
+    const paths = parts.map((part) => parseSinglePath(part, filterDepth));
     return { type: "UnionPath", paths };
   }
-  return parseSinglePath(parts[0] ?? source);
+  return parseSinglePath(parts[0] ?? source, filterDepth);
 }
 
-function parseSinglePath(source: string): PathRootNode {
+function parseSinglePath(source: string, filterDepth: number): PathRootNode {
   const segments: SegmentNode[] = [];
   let index = 0;
   while (index < source.length) {
@@ -53,20 +57,20 @@ function parseSinglePath(source: string): PathRootNode {
     }
     if (char === "." && source[index + 1] === ".") {
       index += 2;
-      const recursive = readRecursiveSelector(source, index);
+      const recursive = readRecursiveSelector(source, index, filterDepth);
       segments.push(recursive.node);
       index = recursive.nextIndex;
       continue;
     }
     if (char === ".") {
       index += 1;
-      const child = readChildSelector(source, index);
+      const child = readChildSelector(source, index, filterDepth);
       segments.push(child.node);
       index = child.nextIndex;
       continue;
     }
     if (char === "[") {
-      const result = parseBracketExpression(source, index);
+      const result = parseBracketExpression(source, index, filterDepth);
       segments.push(result.node);
       index = result.nextIndex;
       continue;
@@ -117,7 +121,11 @@ function parseSinglePath(source: string): PathRootNode {
   return { type: "Path", segments };
 }
 
-function readRecursiveSelector(source: string, startIndex: number): { node: RecursiveNode; nextIndex: number } {
+function readRecursiveSelector(
+  source: string,
+  startIndex: number,
+  filterDepth: number
+): { node: RecursiveNode; nextIndex: number } {
   if (startIndex >= source.length) {
     throw new ParseError("Expected selector after recursive descent", startIndex);
   }
@@ -126,7 +134,7 @@ function readRecursiveSelector(source: string, startIndex: number): { node: Recu
     throw new ParseError("Unexpected whitespace after recursive descent", startIndex);
   }
   if (char === "[") {
-    const result = parseBracketExpression(source, startIndex);
+    const result = parseBracketExpression(source, startIndex, filterDepth);
     if (result.node.type === "Child") {
       const node: RecursiveNode = { type: "Recursive", selector: result.node.selector };
       return { node, nextIndex: result.nextIndex };
@@ -171,14 +179,15 @@ function readRecursiveSelector(source: string, startIndex: number): { node: Recu
 
 function readChildSelector(
   source: string,
-  startIndex: number
+  startIndex: number,
+  filterDepth: number
 ): { node: ChildNode | FilterNode | ScriptNode | TypeSelectorNode; nextIndex: number } {
   if (startIndex >= source.length) {
     throw new ParseError("Expected selector after '.'", startIndex);
   }
   const char = source[startIndex];
   if (char === "[") {
-    const result = parseBracketExpression(source, startIndex);
+    const result = parseBracketExpression(source, startIndex, filterDepth);
     return { node: result.node, nextIndex: result.nextIndex };
   }
   if (char === "*") {

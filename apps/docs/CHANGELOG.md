@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.1 - 2026-12-26
+
+### Fixed
+- **Filter nesting is capped by the parser itself.** In `filterMode: 'rfc'` a filter nested deeper than 64 levels is now always refused with a `ParseError`, also when escapes inside backtick names, backslashes or quotes would have hidden it from the earlier check; such queries no longer end in a `RangeError` from the call stack. The parser carries its level into every query inside a filter and parses the filters there with it, one level deeper, so the levels are counted where the recursion happens; the separate check is removed. Each parenthesised group, function call, filter inside a query and `!` adds a level, as before; a bracketed selector such as `['a']` inside a query, which the earlier check also counted, no longer does, so a few queries it refused near the cap are now accepted. Parse work stays linear in the query length (each of the at most 65 levels reads the text below it once), and a query that names `match()` or `search()` is no longer parsed twice. For a refusal inside a nested query, the position in the error refers to that inner query.
+
 ## 0.4.0 - 2026-12-26
 
 ### Added
