@@ -451,7 +451,7 @@ describe('RFC 9535 - Filter Selector', () => {
 jsonpathx passes the RFC 9535 compliance test suite. It applies these resource limits, which valid queries on ordinary documents do not reach:
 
 - Recursive descent walks at most `maxDepth` levels (default 1,000), see [Limits of recursive descent](#limits-of-recursive-descent).
-- A filter expression nests at most 64 levels: each parenthesised group, function call, bracket (a filter or bracketed selector inside a query) and `!` adds one level. In ordinary queries, deeper filters are refused with a `ParseError` that gives the position where the cap is passed. Some unusual spellings, such as escapes inside backtick names, can still get past this check and reach the old behaviour: a `RangeError` from the call stack, which the caller can catch. A complete cap, enforced by the parser itself, will come in a later release. Chains of `&&` and `||` are not nesting and may be of any length.
+- A filter expression nests at most 64 levels: each parenthesised group, function call, filter inside a query and `!` adds one level. The parser enforces the cap, so deeper filters are always refused with a `ParseError`, also when quotes, backslashes or backtick names surround them; a filter inside a query is parsed with the filter around it, one level deeper. Chains of `&&` and `||` are not nesting and may be of any length.
 - Patterns of `match()` and `search()` are limited as described in [Regular expressions in match() and search()](#regular-expressions-in-match-and-search).
 
 ---
