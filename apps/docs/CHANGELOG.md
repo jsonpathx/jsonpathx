@@ -1,6 +1,8 @@
 # Changelog
 
-## 0.3.0 - 2026-12-26
+## 0.3.1 - 2026-12-26
+
+0.3.0 was never published: its tag was reserved by an earlier release attempt, so these changes ship as 0.3.1.
 
 ### Breaking
 - **`eval: 'safe'` uses a restricted expression grammar.** Safe filter and script expressions are parsed and run by an interpreter; they are never compiled to JavaScript. The grammar has literals, the context names (`@`, `@parent`, `@property`, `@parentProperty`, `@root`, `@path`), sandbox names, member access to own data properties, the usual arithmetic, comparison and logical operators, `?:`, calls to sandbox functions and to `length`/`count`/`value`/`match`/`search`, and the string/array methods `includes`, `startsWith`, `endsWith`, `indexOf`, `toLowerCase`, `toUpperCase`, `trim`. Expressions outside it are refused with an error. See [Sandbox and Safe Evaluation](./core/SANDBOX.md#safe-evaluation-grammar) and the migration notes below. `eval: 'native'` is unchanged and remains unsandboxed: use it only for paths you write yourself.
@@ -15,7 +17,7 @@
 - RFC 9535 compliance: the six caret/dollar cases of the current compliance test suite pass. The vendored suite's two `match` anchor cases are updated to the current upstream text.
 
 ### Migrating safe expressions
-These forms were accepted by `eval: 'safe'` in 0.2.0 and are refused in 0.3.0:
+These forms were accepted by `eval: 'safe'` in 0.2.0 and are refused in 0.3.1:
 - Methods other than the listed ones, called on document values, for example `@.isLow()`, `@.name.split(' ')` or `@.price.toFixed(2)`. Put the logic in a sandbox function and call it with the value: `isLow(@)`, `words(@.name)`.
 - Assignments, `=~`, `~`, `typeof`, `in`, `instanceof`, `new`, `delete`, `void`, arrow functions, template literals, regular expression literals, comments, the comma operator, array and object literals, optional chaining (`?.`), bitwise operators and `**`.
 - Bare `value`, `parent`, `property`, `parentProperty`, `root` and `path`: write `@`, `@parent`, `@property`, `@parentProperty`, `@root` and `@path`.
