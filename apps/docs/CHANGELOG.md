@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.1 - 2027-01-02
+
+### Fixed
+- **Comparisons with a missing value follow RFC 9535.** With default options (standard filters) and with `filterMode: 'rfc'`, a comparison where one side selects nothing (an absent member, a query with no result, or a function result that is Nothing) now gives the results of RFC 9535 section 2.3.5.2.2: `==` is true only when the other side also selects nothing, `!=` is its opposite, `<` and `>` are false, and `<=` and `>=` are true only when both sides select nothing. Before, such a side compared equal to `0` and `-0`: `$.a[?@.y==0]` also matched every element that has no `y`, and `$.a[?@.y!=0]` left them out. Now `$.items[?@.discount == 0]` returns only items whose `discount` is 0, and `$.items[?@.discount != 0]` includes items without `discount`. This holds wherever the filter appears: under `!`, `&&` and `||`, in a filter inside a filter's query, and in mutation functions. Also, `$.absent1 <= $.absent2` is now true, as the RFC's examples say.
+- **`length()` of a number, boolean or `null` is Nothing.** As RFC 9535 section 2.4.4 says, `length()` counts only strings, arrays and objects; for any other value, and for a missing one, the result is Nothing instead of 0. So `$[?length(@.n) == 0]` no longer matches elements whose `n` is a number, and `length(@.n) < 1` is false for them.
+- **`<=`, `>=`, `<` and `>` for values that are not numbers or strings.** `<` and `>` compare two numbers or two strings only, so `false < true` and `true > false` are now false. For any other pair `<=` and `>=` mean `==`: `@.tags <= @.tags` is now true for equal arrays and objects (and still false for different ones), and `true <= true` stays true. Such comparisons of arrays and objects count toward `maxWork` as `==` does.
+
+These are behaviour changes for queries that relied on the old results. JavaScript-style filters with `eval: 'safe'` or `'native'` and the default filter mode are unchanged: they keep JavaScript semantics, where `undefined == 0` is false and `false < true` is true.
+
 ## 0.5.0 - 2026-12-26
 
 ### Added
