@@ -216,8 +216,10 @@ function evaluateFunctionExpression(
 ): ValueResult {
   const args = expr.args.map((arg) => evaluateExpression(arg, context, root, options));
   switch (expr.name) {
-    case "length":
-      return { kind: "scalar", value: evaluateLength(args[0] ?? NOTHING) };
+    case "length": {
+      const length = evaluateLength(args[0] ?? NOTHING);
+      return length === null ? NOTHING : { kind: "scalar", value: length };
+    }
     case "count":
       return { kind: "scalar", value: evaluateCount(expr.args[0], context, root, options) };
     case "value":
@@ -231,9 +233,13 @@ function evaluateFunctionExpression(
   }
 }
 
-function evaluateLength(arg: ValueResult): number {
+/**
+ * The length of a string, array or object; null (Nothing) for any other value and for
+ * Nothing, as in RFC 9535 section 2.4.4.
+ */
+function evaluateLength(arg: ValueResult): number | null {
   if (arg.kind === "nothing") {
-    return 0;
+    return null;
   }
   if (arg.kind === "list") {
     throw new ParseError("length() cannot accept non-singular queries", 0);
@@ -250,7 +256,7 @@ function evaluateLength(arg: ValueResult): number {
     chargeWork(count * MEMBER_WORK);
     return count;
   }
-  return 0;
+  return null;
 }
 
 function evaluateCount(
@@ -393,14 +399,11 @@ function compareValues(
   const leftMissing = left.kind === "nothing";
   const rightMissing = right.kind === "nothing";
 
+  // RFC 9535 section 2.3.5.2.2 defines `==` and `<` and derives the others from them:
+  // `a <= b` is `a < b || a == b`, `a >= b` is `b < a || a == b`. Nothing equals only
+  // Nothing, and `<` is false with Nothing on either side.
   if (leftMissing || rightMissing) {
-    if (operator === "==" && ((leftMissing && isZero(right)) || (rightMissing && isZero(left)))) {
-      return true;
-    }
-    if (operator === "!=" && ((leftMissing && isZero(right)) || (rightMissing && isZero(left)))) {
-      return false;
-    }
-    if (operator === "==") {
+    if (operator === "==" || operator === "<=" || operator === ">=") {
       return leftMissing && rightMissing;
     }
     if (operator === "!=") {
@@ -428,12 +431,13 @@ function compareValues(
     }
   }
 
-  if (leftValue === null && rightValue === null) {
-    return operator === "<=" || operator === ">=";
-  }
-
-  if (typeof leftValue !== typeof rightValue) {
-    return false;
+  // `<` holds only between two numbers or two strings; for any other pair `<=` and `>=`
+  // are `==`.
+  const ordered =
+    (typeof leftValue === "number" && typeof rightValue === "number") ||
+    (typeof leftValue === "string" && typeof rightValue === "string");
+  if (!ordered) {
+    return (operator === "<=" || operator === ">=") && isDeepEqual(leftValue, rightValue);
   }
 
   if (typeof leftValue === "number" && typeof rightValue === "number") {
@@ -451,20 +455,7 @@ function compareValues(
     if (operator === ">=") return leftValue >= rightValue;
   }
 
-  if (typeof leftValue === "boolean" && typeof rightValue === "boolean") {
-    const leftNum = leftValue ? 1 : 0;
-    const rightNum = rightValue ? 1 : 0;
-    if (operator === "<") return leftNum < rightNum;
-    if (operator === "<=") return leftNum <= rightNum;
-    if (operator === ">") return leftNum > rightNum;
-    if (operator === ">=") return leftNum >= rightNum;
-  }
-
   return false;
-}
-
-function isZero(value: ValueResult): boolean {
-  return value.kind === "scalar" && value.value === 0;
 }
 
 /**
