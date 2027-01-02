@@ -1,6 +1,6 @@
 {
   "name": "@jsonpathx/jsonpathx",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "private": false,
   "description": "Modern, high-performance JSONPath library with RFC 9535 compliance and jsonpath-plus compatibility.",
   "type": "module",
